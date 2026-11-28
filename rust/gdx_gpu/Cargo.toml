@@ -1,0 +1,11 @@
+[package]
+name = "gdx_gpu"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+wgpu = { workspace = true }
+naga = { workspace = true }
+futures = "=0.3.34"
+raw-window-handle = "=0.6.2"

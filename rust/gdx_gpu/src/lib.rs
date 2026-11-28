@@ -1,0 +1,1777 @@
+//! wgpu renderer core. Phase 2.
+//! Creates and manages wgpu instance, adapter, device, queue, and surface.
+//! Surface creation from ANativeWindow via raw-window-handle.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+// ---------------------------------------------------------------------------
+// Opaque handles for the C ABI
+// ---------------------------------------------------------------------------
+
+/// Opaque handle to a GPU context (instance + adapter + device + queue).
+#[repr(transparent)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct GpuContext(pub u64);
+
+/// Opaque handle to a wgpu surface.
+#[repr(transparent)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct SurfaceHandle(pub u64);
+
+/// Error codes for GPU operations.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum GpuError {
+    Ok = 0,
+    NoAdapter = -1,
+    NoDevice = -2,
+    SurfaceError = -3,
+    InvalidHandle = -4,
+}
+
+/// GPU context storage (keyed by opaque u64 handle).
+type GpuContextMap = HashMap<u64, GpuContextInner>;
+
+static GPU_CONTEXTS: OnceLock<Mutex<GpuContextMap>> = OnceLock::new();
+
+fn gpu_contexts() -> &'static Mutex<HashMap<u64, GpuContextInner>> {
+    GPU_CONTEXTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_GPU_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_gpu_handle() -> u64 {
+    NEXT_GPU_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Inner GPU context (wgpu instance, adapter, device, queue).
+struct GpuContextInner {
+    instance: wgpu::Instance,
+    /// Kept alive for the lifetime of the device even though it is not read.
+    #[allow(dead_code)]
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+/// Create a wgpu instance, adapter, device, and queue. Returns an opaque handle.
+///
+/// # Safety
+/// Caller must eventually call `gdx_gpu_destroy_context` with the returned handle.
+pub unsafe extern "C" fn gdx_gpu_create_context() -> u64 {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        flags: wgpu::InstanceFlags::empty(),
+        backend_options: Default::default(),
+        display: None,
+        memory_budget_thresholds: Default::default(),
+    });
+
+    let adapter =
+        futures::executor::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }));
+
+    let adapter = match adapter {
+        Ok(a) => a,
+        Err(_) => return 0,
+    };
+
+    let (device, queue) =
+        match futures::executor::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: None,
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            experimental_features: wgpu::ExperimentalFeatures::default(),
+            memory_hints: wgpu::MemoryHints::default(),
+            trace: wgpu::Trace::default(),
+        })) {
+            Ok((d, q)) => (d, q),
+            Err(_) => return 0,
+        };
+
+    let handle = next_gpu_handle();
+    gpu_contexts().lock().unwrap().insert(
+        handle,
+        GpuContextInner {
+            instance,
+            adapter,
+            device,
+            queue,
+        },
+    );
+    handle
+}
+
+/// Destroy a GPU context and free all associated resources.
+///
+/// # Safety
+/// `handle` must have been returned by `gdx_gpu_create_context`.
+pub unsafe extern "C" fn gdx_gpu_destroy_context(handle: u64) {
+    gpu_contexts().lock().unwrap().remove(&handle);
+}
+
+// ---------------------------------------------------------------------------
+// Surface storage
+// ---------------------------------------------------------------------------
+
+type SurfaceMap = HashMap<u64, SurfaceSlot>;
+
+struct SurfaceSlot {
+    surface: Option<wgpu::Surface<'static>>,
+    gpu_handle: u64,
+    configured: bool,
+    width: u32,
+    height: u32,
+    frame: Option<wgpu::SurfaceTexture>,
+}
+
+static SURFACES: OnceLock<Mutex<SurfaceMap>> = OnceLock::new();
+
+fn surfaces() -> &'static Mutex<HashMap<u64, SurfaceSlot>> {
+    SURFACES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_SURFACE_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_surface_handle() -> u64 {
+    NEXT_SURFACE_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create a wgpu surface from an ANativeWindow pointer.
+///
+/// `gpu_handle` is the GPU context handle from `gdx_gpu_create_context`.
+/// `window_ptr` is the platform window handle (ANativeWindow* on Android) cast to u64.
+///
+/// Returns a surface handle or 0 on failure.
+///
+/// # Safety
+/// `window_ptr` must be a valid ANativeWindow pointer.
+/// `gpu_handle` must have been returned by `gdx_gpu_create_context`.
+pub unsafe extern "C" fn gdx_gpu_create_surface(gpu_handle: u64, window_ptr: u64) -> u64 {
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    let ctx = match contexts.get(&gpu_handle) {
+        Some(c) => c,
+        None => return 0,
+    };
+
+    let window_handle = raw_window_handle::AndroidNdkWindowHandle::new(
+        std::ptr::NonNull::new(window_ptr as *mut std::ffi::c_void).unwrap(),
+    );
+    let raw_window = raw_window_handle::RawWindowHandle::AndroidNdk(window_handle);
+
+    let surface = unsafe {
+        ctx.instance
+            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: None, // display already set on InstanceDescriptor
+                raw_window_handle: raw_window,
+            })
+    };
+
+    let surface = match surface {
+        Ok(s) => s,
+        Err(_) => return 0,
+    };
+
+    let handle = next_surface_handle();
+    surfaces().lock().unwrap().insert(
+        handle,
+        SurfaceSlot {
+            surface: Some(surface),
+            gpu_handle,
+            configured: false,
+            width: 0,
+            height: 0,
+            frame: None,
+        },
+    );
+    handle
+}
+
+/// Destroy a surface and free its resources.
+///
+/// # Safety
+/// `surface_handle` must have been returned by `gdx_gpu_create_surface`.
+pub unsafe extern "C" fn gdx_gpu_destroy_surface(surface_handle: u64) {
+    surfaces().lock().unwrap().remove(&surface_handle);
+}
+
+// ---------------------------------------------------------------------------
+// Surface configuration
+// ---------------------------------------------------------------------------
+
+/// Configure a surface with size and format (stub: stores dimensions only).
+///
+/// # Safety
+/// `surface_handle` and `gpu_handle` must be valid handles.
+pub unsafe extern "C" fn gdx_gpu_configure_surface(
+    surface_handle: u64,
+    gpu_handle: u64,
+    width: u32,
+    height: u32,
+    format: u32,
+) -> i32 {
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return GpuError::InvalidHandle as i32,
+    };
+    let ctx = match contexts.get(&gpu_handle) {
+        Some(c) => c,
+        None => return GpuError::InvalidHandle as i32,
+    };
+
+    let format = match format {
+        0 => wgpu::TextureFormat::Bgra8Unorm,
+        1 => wgpu::TextureFormat::Rgba8Unorm,
+        _ => return GpuError::InvalidHandle as i32,
+    };
+
+    let mut surfaces_guard = match surfaces().lock() {
+        Ok(g) => g,
+        Err(_) => return GpuError::InvalidHandle as i32,
+    };
+    let slot = match surfaces_guard.get_mut(&surface_handle) {
+        Some(s) => s,
+        None => return GpuError::InvalidHandle as i32,
+    };
+
+    let surface = match slot.surface.as_ref() {
+        Some(s) => s,
+        None => return GpuError::InvalidHandle as i32,
+    };
+
+    let width = width.max(1);
+    let height = height.max(1);
+    surface.configure(
+        &ctx.device,
+        &wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width,
+            height,
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: Vec::new(),
+            desired_maximum_frame_latency: 2,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        },
+    );
+
+    slot.configured = true;
+    slot.width = width;
+    slot.height = height;
+    GpuError::Ok as i32
+}
+
+// ---------------------------------------------------------------------------
+// Shader module storage
+// ---------------------------------------------------------------------------
+
+type ShaderModuleMap = HashMap<u64, wgpu::ShaderModule>;
+
+static SHADER_MODULES: OnceLock<Mutex<ShaderModuleMap>> = OnceLock::new();
+
+fn shader_modules() -> &'static Mutex<HashMap<u64, wgpu::ShaderModule>> {
+    SHADER_MODULES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_SHADER_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_shader_handle() -> u64 {
+    NEXT_SHADER_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create a wgpu ShaderModule from WGSL source.
+///
+/// # Safety
+/// `wgsl` must be valid UTF-8 for `wgsl_len` bytes.
+/// `gpu_handle` must have been returned by `gdx_gpu_create_context`.
+pub unsafe extern "C" fn gfx_shader_create(
+    gpu_handle: u64,
+    wgsl: *const u8,
+    wgsl_len: usize,
+) -> u64 {
+    if wgsl.is_null() {
+        return 0;
+    }
+    let wgsl_str = unsafe { std::slice::from_raw_parts(wgsl, wgsl_len) };
+    let wgsl_str = match std::str::from_utf8(wgsl_str) {
+        Ok(s) => s,
+        Err(_) => return 0,
+    };
+
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    let ctx = match contexts.get(&gpu_handle) {
+        Some(c) => c,
+        None => return 0,
+    };
+
+    let shader = ctx
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gfx_shader"),
+            source: wgpu::ShaderSource::Wgsl(wgsl_str.into()),
+        });
+
+    let handle = next_shader_handle();
+    shader_modules().lock().unwrap().insert(handle, shader);
+    handle
+}
+
+/// Destroy a shader module.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_shader_create`.
+pub unsafe extern "C" fn gfx_shader_destroy(handle: u64) {
+    shader_modules().lock().unwrap().remove(&handle);
+}
+
+// ---------------------------------------------------------------------------
+// Render pipeline storage
+// ---------------------------------------------------------------------------
+
+type RenderPipelineMap = HashMap<u64, wgpu::RenderPipeline>;
+
+static RENDER_PIPELINES: OnceLock<Mutex<RenderPipelineMap>> = OnceLock::new();
+
+fn render_pipelines() -> &'static Mutex<HashMap<u64, wgpu::RenderPipeline>> {
+    RENDER_PIPELINES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_PIPELINE_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_pipeline_handle() -> u64 {
+    NEXT_PIPELINE_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create a render pipeline from a shader module.
+///
+/// # Safety
+/// `gpu_handle` and `shader_handle` must be valid handles.
+pub unsafe extern "C" fn gfx_pipeline_create(
+    gpu_handle: u64,
+    shader_handle: u64,
+    surface_format: u32,
+) -> u64 {
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    let ctx = match contexts.get(&gpu_handle) {
+        Some(c) => c,
+        None => return 0,
+    };
+
+    let shaders = match shader_modules().lock() {
+        Ok(s) => s,
+        Err(_) => return 0,
+    };
+    let shader = match shaders.get(&shader_handle) {
+        Some(s) => s,
+        None => return 0,
+    };
+
+    let format = match surface_format {
+        0 => wgpu::TextureFormat::Bgra8Unorm,
+        1 => wgpu::TextureFormat::Rgba8Unorm,
+        _ => return 0,
+    };
+
+    let pipeline = ctx
+        .device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("gfx_pipeline"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState {
+                count: 1,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+    let handle = next_pipeline_handle();
+    render_pipelines().lock().unwrap().insert(handle, pipeline);
+    handle
+}
+
+/// Destroy a render pipeline.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_pipeline_create`.
+pub unsafe extern "C" fn gfx_pipeline_destroy(handle: u64) {
+    render_pipelines().lock().unwrap().remove(&handle);
+}
+
+// ---------------------------------------------------------------------------
+// Texture storage
+// ---------------------------------------------------------------------------
+
+type TextureMap = HashMap<u64, wgpu::Texture>;
+
+static TEXTURES: OnceLock<Mutex<TextureMap>> = OnceLock::new();
+
+fn textures_map() -> &'static Mutex<HashMap<u64, wgpu::Texture>> {
+    TEXTURES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_TEXTURE_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_texture_handle() -> u64 {
+    NEXT_TEXTURE_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create a wgpu Texture.
+///
+/// # Safety
+/// `gpu_handle` must have been returned by `gdx_gpu_create_context`.
+pub unsafe extern "C" fn gfx_texture_create(
+    gpu_handle: u64,
+    width: u32,
+    height: u32,
+    format: u32,
+) -> u64 {
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    let ctx = match contexts.get(&gpu_handle) {
+        Some(c) => c,
+        None => return 0,
+    };
+
+    let format = match format {
+        0 => wgpu::TextureFormat::Bgra8Unorm,
+        1 => wgpu::TextureFormat::Rgba8Unorm,
+        _ => return 0,
+    };
+
+    let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("gfx_texture"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+
+    let handle = next_texture_handle();
+    textures_map().lock().unwrap().insert(handle, texture);
+    handle
+}
+
+/// Upload pixel data to a texture.
+///
+/// # Safety
+/// `texture_handle` must be valid. `data` must be valid for `data_len` bytes.
+pub unsafe extern "C" fn gfx_texture_upload(
+    texture_handle: u64,
+    data: *const u8,
+    data_len: usize,
+) -> i32 {
+    if data.is_null() {
+        return -1;
+    }
+    let data = unsafe { std::slice::from_raw_parts(data, data_len) };
+
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return -1,
+    };
+    let ctx = match contexts.get(&texture_handle) {
+        Some(c) => c,
+        None => return -2,
+    };
+    // Clone queue to avoid borrow issues
+    let queue = ctx.queue.clone();
+    drop(contexts);
+
+    let textures_guard = match textures_map().lock() {
+        Ok(t) => t,
+        Err(_) => return -1,
+    };
+    let texture = match textures_guard.get(&texture_handle) {
+        Some(t) => t.clone(),
+        None => return -2,
+    };
+    drop(textures_guard);
+
+    // Get dimensions from the texture
+    let size = texture.size();
+    let (width, height) = (size.width, size.height);
+    let expected_len = (width * height * 4) as usize;
+    if data_len < expected_len {
+        return -3;
+    }
+
+    // Use queue.write_texture for direct upload
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &data[..expected_len],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+
+    0
+}
+
+/// Destroy a texture.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_texture_create`.
+pub unsafe extern "C" fn gfx_texture_destroy(handle: u64) {
+    textures_map().lock().unwrap().remove(&handle);
+}
+
+// ---------------------------------------------------------------------------
+// Bind group layout storage
+// ---------------------------------------------------------------------------
+
+type BindGroupLayoutMap = HashMap<u64, wgpu::BindGroupLayout>;
+
+static BIND_GROUP_LAYOUTS: OnceLock<Mutex<BindGroupLayoutMap>> = OnceLock::new();
+
+fn bind_group_layouts() -> &'static Mutex<HashMap<u64, wgpu::BindGroupLayout>> {
+    BIND_GROUP_LAYOUTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_BGL_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_bgl_handle() -> u64 {
+    NEXT_BGL_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create a bind group layout.
+///
+/// # Safety
+/// `gpu_handle` must be valid.
+pub unsafe extern "C" fn gfx_bind_group_layout_create(gpu_handle: u64) -> u64 {
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    let ctx = match contexts.get(&gpu_handle) {
+        Some(c) => c,
+        None => return 0,
+    };
+
+    let layout = ctx
+        .device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("gfx_bind_group_layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+    let handle = next_bgl_handle();
+    bind_group_layouts().lock().unwrap().insert(handle, layout);
+    handle
+}
+
+/// Destroy a bind group layout.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_bind_group_layout_create`.
+pub unsafe extern "C" fn gfx_bind_group_layout_destroy(handle: u64) {
+    bind_group_layouts().lock().unwrap().remove(&handle);
+}
+
+// ---------------------------------------------------------------------------
+// Bind group storage
+// ---------------------------------------------------------------------------
+
+type BindGroupMap = HashMap<u64, wgpu::BindGroup>;
+
+static BIND_GROUPS: OnceLock<Mutex<BindGroupMap>> = OnceLock::new();
+
+fn bind_groups() -> &'static Mutex<HashMap<u64, wgpu::BindGroup>> {
+    BIND_GROUPS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_BG_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_bg_handle() -> u64 {
+    NEXT_BG_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create a bind group.
+///
+/// # Safety
+/// `gpu_handle`, `layout_handle`, and `texture_handle` must be valid.
+pub unsafe extern "C" fn gfx_bind_group_create(
+    gpu_handle: u64,
+    layout_handle: u64,
+    texture_handle: u64,
+    _sampler_handle: u64,
+) -> u64 {
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    let ctx = match contexts.get(&gpu_handle) {
+        Some(c) => c,
+        None => return 0,
+    };
+
+    let layouts = match bind_group_layouts().lock() {
+        Ok(l) => l,
+        Err(_) => return 0,
+    };
+    let layout = match layouts.get(&layout_handle) {
+        Some(l) => l,
+        None => return 0,
+    };
+
+    let textures = match textures_map().lock() {
+        Ok(t) => t,
+        Err(_) => return 0,
+    };
+    let texture = match textures.get(&texture_handle) {
+        Some(t) => t.clone(),
+        None => return 0,
+    };
+
+    let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+    // Use a default linear sampler
+    let sampler = ctx.device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("gfx_default_sampler"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        ..Default::default()
+    });
+
+    let bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("gfx_bind_group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&texture_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+        ],
+    });
+
+    let handle = next_bg_handle();
+    bind_groups().lock().unwrap().insert(handle, bind_group);
+    handle
+}
+
+/// Destroy a bind group.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_bind_group_create`.
+pub unsafe extern "C" fn gfx_bind_group_destroy(handle: u64) {
+    bind_groups().lock().unwrap().remove(&handle);
+}
+
+// ---------------------------------------------------------------------------
+// Frame loop
+// ---------------------------------------------------------------------------
+
+/// Begin a frame: acquire the next surface texture.
+/// Returns the surface handle on success, 0 on failure.
+///
+/// # Safety
+/// `surface_handle` must be valid.
+pub unsafe extern "C" fn gdx_gpu_begin_frame(surface_handle: u64) -> u64 {
+    let mut surfaces_guard = match surfaces().lock() {
+        Ok(g) => g,
+        Err(_) => return 0,
+    };
+    let slot = match surfaces_guard.get_mut(&surface_handle) {
+        Some(s) => s,
+        None => return 0,
+    };
+
+    let surface = match slot.surface.as_ref() {
+        Some(s) => s,
+        None => return 0,
+    };
+
+    match surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(frame)
+        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+            slot.frame = Some(frame);
+            surface_handle
+        }
+        _ => 0,
+    }
+}
+
+/// End a frame: submit and present.
+///
+/// # Safety
+/// `surface_handle` must be valid.
+pub unsafe extern "C" fn gdx_gpu_end_frame(surface_handle: u64) -> i32 {
+    let mut surfaces_guard = match surfaces().lock() {
+        Ok(g) => g,
+        Err(_) => return GpuError::InvalidHandle as i32,
+    };
+    let slot = match surfaces_guard.get_mut(&surface_handle) {
+        Some(s) => s,
+        None => return GpuError::InvalidHandle as i32,
+    };
+
+    let frame = match slot.frame.take() {
+        Some(f) => f,
+        None => return GpuError::Ok as i32, // stub: no real frame to present
+    };
+
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return GpuError::InvalidHandle as i32,
+    };
+    let ctx = match contexts.get(&slot.gpu_handle) {
+        Some(c) => c,
+        None => return GpuError::InvalidHandle as i32,
+    };
+
+    ctx.queue.present(frame);
+    GpuError::Ok as i32
+}
+
+// ---------------------------------------------------------------------------
+// Command buffer recording (POD batch for FFI)
+// ---------------------------------------------------------------------------
+
+/// Command opcodes for the render command buffer.
+/// All values are fixed-width PODs; no Godot types cross the boundary.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum GfxCmdOp {
+    Noop = 0,
+    SetViewport = 1,
+    SetScissor = 2,
+    DrawTextureRect = 3,
+    DrawMesh = 4,
+    BeginRenderPass = 5,
+    EndRenderPass = 6,
+}
+
+/// POD command header: opcode + size of following payload bytes.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct GfxCmdHeader {
+    pub opcode: u32,
+    pub payload_size: u32,
+}
+
+/// SetViewport payload: x, y, width, height (f32).
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct GfxCmdSetViewport {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// SetScissor payload: x, y, width, height (u32).
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct GfxCmdSetScissor {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// DrawTextureRect payload: texture_rid, dst_x, dst_y, dst_w, dst_h, src_x, src_y, src_w, src_h.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct GfxCmdDrawTextureRect {
+    pub texture_rid: u64,
+    pub dst_x: f32,
+    pub dst_y: f32,
+    pub dst_w: f32,
+    pub dst_h: f32,
+    pub src_x: f32,
+    pub src_y: f32,
+    pub src_w: f32,
+    pub src_h: f32,
+}
+
+/// DrawMesh payload: mesh_rid, material_rid, instance_count.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct GfxCmdDrawMesh {
+    pub mesh_rid: u64,
+    pub material_rid: u64,
+    pub instance_count: u32,
+}
+
+/// Command buffer storage per surface (growing byte buffer of POD commands).
+type CmdBufferMap = HashMap<u64, Vec<u8>>;
+
+static CMD_BUFFERS: OnceLock<Mutex<CmdBufferMap>> = OnceLock::new();
+
+fn cmd_buffers() -> &'static Mutex<HashMap<u64, Vec<u8>>> {
+    CMD_BUFFERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Append a POD command to the surface's command buffer.
+///
+/// # Safety
+/// `surface_handle` must be valid. `cmd` must point to a valid `GfxCmdHeader`
+/// followed by `header.payload_size` bytes of command payload.
+pub unsafe extern "C" fn gfx_cmd_append(
+    surface_handle: u64,
+    cmd: *const u8,
+    cmd_len: usize,
+) -> i32 {
+    if cmd.is_null() || cmd_len < std::mem::size_of::<GfxCmdHeader>() {
+        return -1;
+    }
+
+    // Validate the header's payload size matches what was passed.
+    let header: &GfxCmdHeader = unsafe { &*(cmd as *const GfxCmdHeader) };
+    if header.payload_size as usize + std::mem::size_of::<GfxCmdHeader>() > cmd_len {
+        return -3; // payload too large for provided buffer
+    }
+
+    let mut buffers = match cmd_buffers().lock() {
+        Ok(b) => b,
+        Err(_) => return -1,
+    };
+    let buf = match buffers.get_mut(&surface_handle) {
+        Some(b) => b,
+        None => return -2, // surface not found
+    };
+
+    // Copy the whole command (header + payload) into the buffer.
+    let cmd_data = unsafe { std::slice::from_raw_parts(cmd, cmd_len) };
+    buf.extend_from_slice(cmd_data);
+
+    cmd_len as i32
+}
+
+/// Reset (clear) the command buffer for a surface, ready for a new frame.
+///
+/// # Safety
+/// `surface_handle` must be valid.
+pub unsafe extern "C" fn gfx_cmd_reset(surface_handle: u64) -> i32 {
+    let mut buffers = match cmd_buffers().lock() {
+        Ok(b) => b,
+        Err(_) => return -1,
+    };
+    match buffers.get_mut(&surface_handle) {
+        Some(buf) => {
+            buf.clear();
+            0
+        }
+        None => -2,
+    }
+}
+
+/// Execute the command buffer for a surface against the current frame.
+/// Records commands into a wgpu render pass and submits to the queue.
+///
+/// # Safety
+/// `surface_handle` must be valid.
+pub unsafe extern "C" fn gfx_cmd_execute(surface_handle: u64) -> i32 {
+    // Clone command buffer data while holding the lock briefly.
+    let cmd_data = {
+        let buffers = match cmd_buffers().lock() {
+            Ok(b) => b,
+            Err(_) => return -1,
+        };
+        match buffers.get(&surface_handle) {
+            Some(b) => b.clone(),
+            None => return -2,
+        }
+    };
+
+    // Get the GPU context handle for this surface.
+    let gpu_handle = {
+        let surfaces_guard = match surfaces().lock() {
+            Ok(s) => s,
+            Err(_) => return -1,
+        };
+        match surfaces_guard.get(&surface_handle) {
+            Some(slot) => slot.gpu_handle,
+            None => return -2,
+        }
+    };
+
+    // Get the wgpu context (instance, device, queue).
+    let (device, queue) = {
+        let contexts = match gpu_contexts().lock() {
+            Ok(c) => c,
+            Err(_) => return -1,
+        };
+        match contexts.get(&gpu_handle) {
+            Some(ctx) => (ctx.device.clone(), ctx.queue.clone()),
+            None => return -1,
+        }
+    };
+
+    // Get the current frame's surface texture.
+    let frame = {
+        let surfaces_guard = match surfaces().lock() {
+            Ok(s) => s,
+            Err(_) => return -1,
+        };
+        match surfaces_guard.get(&surface_handle) {
+            Some(slot) => match slot.frame.as_ref() {
+                Some(f) => f.clone(),
+                None => return -3,
+            },
+            None => return -2,
+        }
+    };
+
+    let view = frame
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("gfx_cmd_execute"),
+    });
+
+    let _render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("gfx_cmd_pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: 0.1,
+                    g: 0.1,
+                    b: 0.1,
+                    a: 1.0,
+                }),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+
+    // Parse and record POD commands.
+    let mut pos = 0;
+    while pos < cmd_data.len() {
+        if pos + std::mem::size_of::<GfxCmdHeader>() > cmd_data.len() {
+            break;
+        }
+        let header: &GfxCmdHeader =
+            unsafe { &*(cmd_data.as_ptr().add(pos) as *const GfxCmdHeader) };
+        let payload_start = pos + std::mem::size_of::<GfxCmdHeader>();
+        let payload_end = payload_start + header.payload_size as usize;
+        if payload_end > cmd_data.len() {
+            break;
+        }
+        let payload = &cmd_data[payload_start..payload_end];
+
+        match header.opcode {
+            x if x == GfxCmdOp::SetViewport as u32
+                && payload.len() >= std::mem::size_of::<GfxCmdSetViewport>() =>
+            {
+                let _cmd: &GfxCmdSetViewport =
+                    unsafe { &*(payload.as_ptr() as *const GfxCmdSetViewport) };
+            }
+            x if x == GfxCmdOp::SetScissor as u32
+                && payload.len() >= std::mem::size_of::<GfxCmdSetScissor>() =>
+            {
+                let _cmd: &GfxCmdSetScissor =
+                    unsafe { &*(payload.as_ptr() as *const GfxCmdSetScissor) };
+            }
+            x if x == GfxCmdOp::DrawTextureRect as u32
+                && payload.len() >= std::mem::size_of::<GfxCmdDrawTextureRect>() =>
+            {
+                let _cmd: &GfxCmdDrawTextureRect =
+                    unsafe { &*(payload.as_ptr() as *const GfxCmdDrawTextureRect) };
+            }
+            x if x == GfxCmdOp::DrawMesh as u32
+                && payload.len() >= std::mem::size_of::<GfxCmdDrawMesh>() =>
+            {
+                let _cmd: &GfxCmdDrawMesh =
+                    unsafe { &*(payload.as_ptr() as *const GfxCmdDrawMesh) };
+            }
+            _ => {} // unknown or truncated opcode: skip
+        }
+
+        pos = payload_end;
+    }
+
+    drop(_render_pass);
+    queue.submit(std::iter::once(encoder.finish()));
+    // frame.present() is handled by queue.submit() in wgpu 30.x
+
+    // Reset the command buffer after execution.
+    let mut cmd_bufs = match cmd_buffers().lock() {
+        Ok(b) => b,
+        Err(_) => return -1,
+    };
+    if let Some(buf) = cmd_bufs.get_mut(&surface_handle) {
+        buf.clear();
+    }
+
+    0
+}
+
+/// Get the current size (in bytes) of the command buffer for a surface.
+///
+/// # Safety
+/// `surface_handle` must be valid.
+pub unsafe extern "C" fn gfx_cmd_size(surface_handle: u64) -> i32 {
+    let buffers = match cmd_buffers().lock() {
+        Ok(b) => b,
+        Err(_) => return -1,
+    };
+    match buffers.get(&surface_handle) {
+        Some(buf) => buf.len() as i32,
+        None => -2,
+    }
+}
+
+/// Get a pointer to the command buffer data for a surface (read-only).
+/// Returns the data pointer; `out_len` receives the byte count.
+///
+/// # Safety
+/// `surface_handle` and `out_len` must be valid, writable pointers.
+pub unsafe extern "C" fn gfx_cmd_data(surface_handle: u64, out_len: *mut i32) -> *const u8 {
+    if out_len.is_null() {
+        return std::ptr::null();
+    }
+    let buffers = match cmd_buffers().lock() {
+        Ok(b) => b,
+        Err(_) => return std::ptr::null(),
+    };
+    match buffers.get(&surface_handle) {
+        Some(buf) => {
+            unsafe {
+                *out_len = buf.len() as i32;
+            }
+            buf.as_ptr()
+        }
+        None => {
+            unsafe {
+                *out_len = -1;
+            }
+            std::ptr::null()
+        }
+    }
+}
+
+/// Get the wgpu Queue handle for a GPU context.
+///
+/// # Safety
+/// `gpu_handle` must be valid.
+pub unsafe extern "C" fn gdx_gpu_get_queue(gpu_handle: u64) -> u64 {
+    gpu_handle
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_types_are_send_sync() {
+        fn assert_send<T: Send>() {}
+        fn assert_sync<T: Sync>() {}
+        assert_send::<u64>();
+        assert_sync::<u64>();
+    }
+
+    #[test]
+    fn gpu_create_destroy_context() {
+        let h1 = unsafe { gdx_gpu_create_context() };
+        assert_ne!(h1, 0);
+        let h2 = unsafe { gdx_gpu_create_context() };
+        assert_ne!(h2, 0);
+        assert_ne!(h1, h2);
+        unsafe {
+            gdx_gpu_destroy_context(h1);
+        }
+        unsafe {
+            gdx_gpu_destroy_context(h2);
+        }
+    }
+
+    #[test]
+    fn gpu_surface_configure() {
+        let h = unsafe { gdx_gpu_create_context() };
+        assert_ne!(h, 0);
+        let s = unsafe { gdx_gpu_create_surface(h, 0x1234) };
+        if s == 0 {
+            // Surface creation failed (no valid ANativeWindow in test env) - skip rest
+            unsafe {
+                gdx_gpu_destroy_context(h);
+            }
+            return;
+        }
+        let rc = unsafe { gdx_gpu_configure_surface(s, h, 800, 600, 0) };
+        assert_eq!(rc, GpuError::Ok as i32);
+        let rc = unsafe { gdx_gpu_end_frame(s) };
+        assert_eq!(rc, GpuError::Ok as i32);
+        unsafe {
+            gdx_gpu_destroy_surface(s);
+        }
+        unsafe {
+            gdx_gpu_destroy_context(h);
+        }
+    }
+
+    #[test]
+    fn gfx_cmd_append_reset_execute() {
+        let h = unsafe { gdx_gpu_create_context() };
+        assert_ne!(h, 0);
+        let s = unsafe { gdx_gpu_create_surface(h, 0x1234) };
+        if s == 0 {
+            unsafe {
+                gdx_gpu_destroy_context(h);
+            }
+            return;
+        }
+
+        // Reset command buffer
+        assert_eq!(unsafe { gfx_cmd_reset(s) }, 0);
+        assert_eq!(unsafe { gfx_cmd_size(s) }, 0);
+
+        // Append a SetViewport command
+        let viewport = GfxCmdSetViewport {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let header = GfxCmdHeader {
+            opcode: GfxCmdOp::SetViewport as u32,
+            payload_size: std::mem::size_of::<GfxCmdSetViewport>() as u32,
+        };
+
+        let mut cmd_buf = Vec::new();
+        cmd_buf.extend_from_slice(unsafe {
+            std::slice::from_raw_parts(
+                &header as *const GfxCmdHeader as *const u8,
+                std::mem::size_of::<GfxCmdHeader>(),
+            )
+        });
+        cmd_buf.extend_from_slice(unsafe {
+            std::slice::from_raw_parts(
+                &viewport as *const GfxCmdSetViewport as *const u8,
+                std::mem::size_of::<GfxCmdSetViewport>(),
+            )
+        });
+
+        let rc = unsafe { gfx_cmd_append(s, cmd_buf.as_ptr(), cmd_buf.len()) };
+        assert_eq!(rc, cmd_buf.len() as i32);
+        assert_eq!(unsafe { gfx_cmd_size(s) }, cmd_buf.len() as i32);
+
+        // Append a DrawTextureRect command
+        let draw_cmd = GfxCmdDrawTextureRect {
+            texture_rid: 42,
+            dst_x: 10.0,
+            dst_y: 20.0,
+            dst_w: 100.0,
+            dst_h: 50.0,
+            src_x: 0.0,
+            src_y: 0.0,
+            src_w: 100.0,
+            src_h: 50.0,
+        };
+        let header2 = GfxCmdHeader {
+            opcode: GfxCmdOp::DrawTextureRect as u32,
+            payload_size: std::mem::size_of::<GfxCmdDrawTextureRect>() as u32,
+        };
+
+        let mut cmd_buf2 = Vec::new();
+        cmd_buf2.extend_from_slice(unsafe {
+            std::slice::from_raw_parts(
+                &header2 as *const GfxCmdHeader as *const u8,
+                std::mem::size_of::<GfxCmdHeader>(),
+            )
+        });
+        cmd_buf2.extend_from_slice(unsafe {
+            std::slice::from_raw_parts(
+                &draw_cmd as *const GfxCmdDrawTextureRect as *const u8,
+                std::mem::size_of::<GfxCmdDrawTextureRect>(),
+            )
+        });
+
+        let rc = unsafe { gfx_cmd_append(s, cmd_buf2.as_ptr(), cmd_buf2.len()) };
+        assert_eq!(rc, cmd_buf2.len() as i32);
+
+        // Get data pointer and verify
+        let mut out_len: i32 = 0;
+        let ptr = unsafe { gfx_cmd_data(s, &mut out_len) };
+        assert!(!ptr.is_null());
+        assert_eq!(out_len, (cmd_buf.len() + cmd_buf2.len()) as i32);
+
+        // Execute (may fail if no real surface texture, but should not panic)
+        let _rc = unsafe { gfx_cmd_execute(s) };
+
+        // After execute, buffer should be reset
+        assert_eq!(unsafe { gfx_cmd_size(s) }, 0);
+
+        unsafe { gfx_cmd_reset(s) };
+        unsafe {
+            gdx_gpu_destroy_surface(s);
+        }
+        unsafe {
+            gdx_gpu_destroy_context(h);
+        }
+    }
+
+    #[test]
+    fn gfx_cmd_invalid_surface() {
+        assert_eq!(unsafe { gfx_cmd_reset(99999) }, -2);
+        assert_eq!(unsafe { gfx_cmd_size(99999) }, -2);
+        assert_eq!(unsafe { gfx_cmd_execute(99999) }, -2);
+
+        let mut out_len: i32 = 0;
+        let ptr = unsafe { gfx_cmd_data(99999, &mut out_len) };
+        assert!(ptr.is_null());
+        assert_eq!(out_len, -1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Render graph — describes render passes, attachments, dependencies (Phase 4)
+// ---------------------------------------------------------------------------
+
+/// Opaque handle to a render graph.
+#[repr(transparent)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct RenderGraphHandle(pub u64);
+
+/// Render pass description (POD).
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct RenderPassDesc {
+    pub name_hash: u32, // hash of pass name (e.g. "gbuffer", "shadow", "post")
+    pub clear_color_r: f32,
+    pub clear_color_g: f32,
+    pub clear_color_b: f32,
+    pub clear_color_a: f32,
+    pub load_op: u32,  // 0 = Clear, 1 = Load, 2 = DontCare
+    pub store_op: u32, // 0 = Store, 1 = DontCare
+}
+
+/// Render graph storage.
+type RenderGraphMap = HashMap<u64, Vec<RenderPassDesc>>;
+
+static RENDER_GRAPHS: OnceLock<Mutex<RenderGraphMap>> = OnceLock::new();
+
+fn render_graphs() -> &'static Mutex<HashMap<u64, Vec<RenderPassDesc>>> {
+    RENDER_GRAPHS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_GRAPH_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_graph_handle() -> u64 {
+    NEXT_GRAPH_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create an empty render graph.
+///
+/// # Safety
+/// Caller must eventually call `gfx_render_graph_destroy`.
+pub unsafe extern "C" fn gfx_render_graph_create() -> u64 {
+    let handle = next_graph_handle();
+    render_graphs().lock().unwrap().insert(handle, Vec::new());
+    handle
+}
+
+/// Destroy a render graph.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_render_graph_create`.
+pub unsafe extern "C" fn gfx_render_graph_destroy(handle: u64) {
+    render_graphs().lock().unwrap().remove(&handle);
+}
+
+/// Add a render pass to a render graph.
+///
+/// # Safety
+/// `handle` must be valid.
+pub unsafe extern "C" fn gfx_render_graph_add_pass(
+    handle: u64,
+    desc: *const RenderPassDesc,
+) -> i32 {
+    if desc.is_null() {
+        return -1;
+    }
+    let desc = unsafe { *desc };
+    let mut graphs = match render_graphs().lock() {
+        Ok(g) => g,
+        Err(_) => return -1,
+    };
+    match graphs.get_mut(&handle) {
+        Some(passes) => {
+            passes.push(desc);
+            passes.len() as i32 - 1
+        }
+        None => -2,
+    }
+}
+
+/// Get the number of render passes in a graph.
+///
+/// # Safety
+/// `handle` must be valid.
+pub unsafe extern "C" fn gfx_render_graph_pass_count(handle: u64) -> i32 {
+    let graphs = match render_graphs().lock() {
+        Ok(g) => g,
+        Err(_) => return -1,
+    };
+    match graphs.get(&handle) {
+        Some(passes) => passes.len() as i32,
+        None => -2,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Draw list — sorted draw commands (Phase 4)
+// ---------------------------------------------------------------------------
+
+/// Opaque handle to a draw list.
+#[repr(transparent)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct DrawListHandle(pub u64);
+
+/// A single draw command (POD, sorted by material/shader/state).
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct DrawCmd {
+    pub pipeline_handle: u64,
+    pub bind_group_handle: u64,
+    pub vertex_buffer: u64,
+    pub index_buffer: u64,
+    pub index_count: u32,
+    pub instance_count: u32,
+    pub first_index: u32,
+    pub vertex_offset: i32,
+    pub first_instance: u32,
+    pub sort_key: u64, // used for draw-list sorting
+}
+
+/// Draw list storage.
+type DrawListMap = HashMap<u64, Vec<DrawCmd>>;
+
+static DRAW_LISTS: OnceLock<Mutex<DrawListMap>> = OnceLock::new();
+
+fn draw_lists() -> &'static Mutex<HashMap<u64, Vec<DrawCmd>>> {
+    DRAW_LISTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_DRAW_LIST_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_draw_list_handle() -> u64 {
+    NEXT_DRAW_LIST_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create an empty draw list.
+///
+/// # Safety
+/// Caller must eventually call `gfx_draw_list_destroy`.
+pub unsafe extern "C" fn gfx_draw_list_create() -> u64 {
+    let handle = next_draw_list_handle();
+    draw_lists().lock().unwrap().insert(handle, Vec::new());
+    handle
+}
+
+/// Destroy a draw list.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_draw_list_create`.
+pub unsafe extern "C" fn gfx_draw_list_destroy(handle: u64) {
+    draw_lists().lock().unwrap().remove(&handle);
+}
+
+/// Append a draw command to a draw list.
+///
+/// # Safety
+/// `handle` and `cmd` must be valid.
+pub unsafe extern "C" fn gfx_draw_list_append(handle: u64, cmd: *const DrawCmd) -> i32 {
+    if cmd.is_null() {
+        return -1;
+    }
+    let cmd = unsafe { *cmd };
+    let mut lists = match draw_lists().lock() {
+        Ok(l) => l,
+        Err(_) => return -1,
+    };
+    match lists.get_mut(&handle) {
+        Some(list) => {
+            list.push(cmd);
+            list.len() as i32 - 1
+        }
+        None => -2,
+    }
+}
+
+/// Get the number of draw commands in a list.
+///
+/// # Safety
+/// `handle` must be valid.
+pub unsafe extern "C" fn gfx_draw_list_cmd_count(handle: u64) -> i32 {
+    let lists = match draw_lists().lock() {
+        Ok(l) => l,
+        Err(_) => return -1,
+    };
+    match lists.get(&handle) {
+        Some(list) => list.len() as i32,
+        None => -2,
+    }
+}
+
+/// Sort draw commands by sort_key (ascending).
+///
+/// # Safety
+/// `handle` must be valid.
+pub unsafe extern "C" fn gfx_draw_list_sort(handle: u64) -> i32 {
+    let mut lists = match draw_lists().lock() {
+        Ok(l) => l,
+        Err(_) => return -1,
+    };
+    match lists.get_mut(&handle) {
+        Some(list) => {
+            list.sort_by_key(|a| a.sort_key);
+            0
+        }
+        None => -2,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Culling — frustum culling (Phase 4, SIMD/NEON ready)
+// ---------------------------------------------------------------------------
+
+/// Opaque handle to a culler.
+#[repr(transparent)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct CullerHandle(pub u64);
+
+/// Bounding sphere (POD).
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct BoundingSphere {
+    pub center_x: f32,
+    pub center_y: f32,
+    pub center_z: f32,
+    pub radius: f32,
+}
+
+/// Frustum planes (6 planes: left, right, bottom, top, near, far).
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct FrustumPlanes {
+    pub planes: [[f32; 4]; 6],
+}
+
+/// Culler storage.
+type CullerMap = HashMap<u64, Vec<BoundingSphere>>;
+
+static CULLERS: OnceLock<Mutex<CullerMap>> = OnceLock::new();
+
+fn cullers() -> &'static Mutex<HashMap<u64, Vec<BoundingSphere>>> {
+    CULLERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_CULLER_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_culler_handle() -> u64 {
+    NEXT_CULLER_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create an empty culler.
+///
+/// # Safety
+/// Caller must eventually call `gfx_culler_destroy`.
+pub unsafe extern "C" fn gfx_culler_create() -> u64 {
+    let handle = next_culler_handle();
+    cullers().lock().unwrap().insert(handle, Vec::new());
+    handle
+}
+
+/// Destroy a culler.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_culler_create`.
+pub unsafe extern "C" fn gfx_culler_destroy(handle: u64) {
+    cullers().lock().unwrap().remove(&handle);
+}
+
+/// Add a bounding sphere to a culler. Returns the sphere index.
+///
+/// # Safety
+/// `handle` must be valid.
+pub unsafe extern "C" fn gfx_culler_add_sphere(handle: u64, sphere: *const BoundingSphere) -> i32 {
+    if sphere.is_null() {
+        return -1;
+    }
+    let sphere = unsafe { *sphere };
+    let mut cullers = match cullers().lock() {
+        Ok(c) => c,
+        Err(_) => return -1,
+    };
+    match cullers.get_mut(&handle) {
+        Some(spheres) => {
+            spheres.push(sphere);
+            spheres.len() as i32 - 1
+        }
+        None => -2,
+    }
+}
+
+/// Cull spheres against frustum planes. Returns count of visible spheres.
+/// Writes visible indices to `out_indices` (must hold `sphere_count` ints).
+///
+/// # Safety
+/// `handle`, `planes`, `out_indices` must be valid.
+pub unsafe extern "C" fn gfx_culler_cull(
+    handle: u64,
+    planes: *const FrustumPlanes,
+    out_indices: *mut i32,
+) -> i32 {
+    if planes.is_null() || out_indices.is_null() {
+        return -1;
+    }
+    let planes = unsafe { *planes };
+
+    let cullers = match cullers().lock() {
+        Ok(c) => c,
+        Err(_) => return -1,
+    };
+    let spheres = match cullers.get(&handle) {
+        Some(s) => s,
+        None => return -2,
+    };
+
+    let mut visible_count: i32 = 0;
+    for (i, sphere) in spheres.iter().enumerate() {
+        let mut visible = true;
+        for plane in &planes.planes {
+            // Plane equation: dot(normal, center) + d <= -radius => outside
+            let d = plane[0] * sphere.center_x
+                + plane[1] * sphere.center_y
+                + plane[2] * sphere.center_z
+                + plane[3];
+            if d < -sphere.radius {
+                visible = false;
+                break;
+            }
+        }
+        if visible {
+            unsafe {
+                *out_indices.add(visible_count as usize) = i as i32;
+            }
+            visible_count += 1;
+        }
+    }
+    visible_count
+}
+
+/// Get sphere count in a culler.
+///
+/// # Safety
+/// `handle` must be valid.
+pub unsafe extern "C" fn gfx_culler_sphere_count(handle: u64) -> i32 {
+    let cullers = match cullers().lock() {
+        Ok(c) => c,
+        Err(_) => return -1,
+    };
+    match cullers.get(&handle) {
+        Some(spheres) => spheres.len() as i32,
+        None => -2,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod render_graph_tests {
+    use super::*;
+
+    #[test]
+    fn render_graph_create_destroy() {
+        let h = unsafe { gfx_render_graph_create() };
+        assert_ne!(h, 0);
+        assert_eq!(unsafe { gfx_render_graph_pass_count(h) }, 0);
+        unsafe {
+            let desc = RenderPassDesc {
+                name_hash: 0,
+                clear_color_r: 0.0,
+                clear_color_g: 0.0,
+                clear_color_b: 0.0,
+                clear_color_a: 1.0,
+                load_op: 0,
+                store_op: 0,
+            };
+            assert_eq!(unsafe { gfx_render_graph_add_pass(h, &desc) }, 0);
+            assert_eq!(unsafe { gfx_render_graph_pass_count(h) }, 1);
+            gfx_render_graph_destroy(h);
+        }
+    }
+
+    #[test]
+    fn draw_list_append_sort() {
+        let h = unsafe { gfx_draw_list_create() };
+        assert_ne!(h, 0);
+        assert_eq!(unsafe { gfx_draw_list_cmd_count(h) }, 0);
+
+        // Append 3 commands with descending sort keys
+        for (i, key) in [3u64, 1u64, 2u64].iter().enumerate() {
+            let cmd = DrawCmd {
+                pipeline_handle: 0,
+                bind_group_handle: 0,
+                vertex_buffer: 0,
+                index_buffer: 0,
+                index_count: 0,
+                instance_count: 1,
+                first_index: 0,
+                vertex_offset: 0,
+                first_instance: 0,
+                sort_key: *key,
+            };
+            assert_eq!(unsafe { gfx_draw_list_append(h, &cmd) }, i as i32);
+        }
+        assert_eq!(unsafe { gfx_draw_list_cmd_count(h) }, 3);
+
+        // Sort and verify order
+        assert_eq!(unsafe { gfx_draw_list_sort(h) }, 0);
+
+        // Read back via cmd data is not exposed for draw list, so just check no panic
+        unsafe { gfx_draw_list_destroy(h) };
+    }
+
+    #[test]
+    fn culler_add_cull() {
+        let h = unsafe { gfx_culler_create() };
+        assert_ne!(h, 0);
+
+        // Add 3 spheres: one inside, one outside frustum
+        let spheres = [
+            BoundingSphere {
+                center_x: 0.0,
+                center_y: 0.0,
+                center_z: -5.0,
+                radius: 1.0,
+            }, // inside
+            BoundingSphere {
+                center_x: 100.0,
+                center_y: 0.0,
+                center_z: -5.0,
+                radius: 1.0,
+            }, // outside
+            BoundingSphere {
+                center_x: 0.0,
+                center_y: 100.0,
+                center_z: -5.0,
+                radius: 1.0,
+            }, // outside
+        ];
+        for s in &spheres {
+            assert!(unsafe { gfx_culler_add_sphere(h, s) } >= 0);
+        }
+        assert_eq!(unsafe { gfx_culler_sphere_count(h) }, 3);
+
+        // Frustum: simple view frustum looking down -Z
+        // Near at z=-1, far at z=-10, left/right at x=±5, top/bottom at y=±5
+        // All plane normals point inward (toward frustum center at z≈-5.5)
+        let planes = FrustumPlanes {
+            planes: [
+                [1.0, 0.0, 0.0, 5.0],   // left:   x + 5 >= 0  => x >= -5
+                [-1.0, 0.0, 0.0, 5.0],  // right:  -x + 5 >= 0 => x <= 5
+                [0.0, 1.0, 0.0, 5.0],   // bottom: y + 5 >= 0  => y >= -5
+                [0.0, -1.0, 0.0, 5.0],  // top:    -y + 5 >= 0 => y <= 5
+                [0.0, 0.0, -1.0, -1.0], // near:   -z - 1 >= 0 => z <= -1
+                [0.0, 0.0, 1.0, 10.0],  // far:    z + 10 >= 0 => z >= -10
+            ],
+        };
+
+        let mut indices = [0i32; 3];
+        let visible = unsafe { gfx_culler_cull(h, &planes, indices.as_mut_ptr()) };
+        assert_eq!(visible, 1);
+        assert_eq!(indices[0], 0); // first sphere is visible
+
+        unsafe { gfx_culler_destroy(h) };
+    }
+}

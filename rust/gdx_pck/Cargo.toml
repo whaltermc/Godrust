@@ -1,0 +1,10 @@
+[package]
+name = "gdx_pck"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+gdx_core = { path = "../gdx_core" }
+soft-aes = "=0.2.2"
+md5 = "=0.8.1"
