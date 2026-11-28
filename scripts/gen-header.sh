@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
+# Deprecated alias for gen-ffi-header.sh (kept so older docs/agent instructions keep working).
 set -euo pipefail
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT/rust"
-cbindgen --config gdx_ffi/cbindgen.toml --crate gdx_ffi \
-  --output "$ROOT/godot-module/gdx_rust/gdx_ffi.h"
-echo "Wrote godot-module/gdx_rust/gdx_ffi.h"
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "$DIR/gen-ffi-header.sh" "$@"

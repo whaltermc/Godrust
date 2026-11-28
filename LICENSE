@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2024 Godot-Rust Android Contributors
+Copyright (c) 2024 Godrust Contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +19,36 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+------------------------------------------------------------------------------
+THIRD-PARTY COMPONENTS AND CREDITS
+------------------------------------------------------------------------------
+
+Godrust is a fork of Godot Engine and depends on several third-party projects.
+Their licenses apply to the respective components and are preserved; nothing in
+this repository relicenses them. A full list with versions and purposes is
+maintained in README.md ("Third-party components").
+
+1. Godot Engine (base engine, 4.1.4-stable)
+   Copyright (c) 2014-present Godot Engine contributors.
+   Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
+   Licensed under the MIT License. The upstream license and copyright text are
+   preserved in the cloned `godot/` tree (LICENSE.txt / COPYRIGHT.txt) and in
+   every exported patch under `patches/`.
+   https://github.com/godotengine/godot
+
+2. wgpu and naga (graphics backend, shader translation)
+   Copyright (c) the gfx-rs project contributors.
+   Licensed under the MIT License OR the Apache License, Version 2.0, at your
+   option. https://github.com/gfx-rs/wgpu - https://github.com/gfx-rs/naga
+
+3. Rust crates (pinned in rust/Cargo.toml, served from crates.io)
+   raw-window-handle, futures, flate2, image, png, squish, fontdue, rustybuzz,
+   swash, soft-aes, md5, sha2 — each carries its own license, predominantly
+   "MIT OR Apache-2.0". Run `cargo license` inside `rust/` for the complete,
+   per-crate report.
+
+4. Android toolchain (build-time only, not distributed by this project)
+   Android SDK/NDK (Android Open Source Project, Apache-2.0 / SDK license),
+   Gradle (Apache-2.0), Android Gradle Plugin (Apache-2.0),
+   Kotlin (Apache-2.0), JDK (GPLv2+CE for Temurin/OpenJDK builds).

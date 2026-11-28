@@ -1,8 +1,10 @@
-# Contributing to Godot-Rust Android
+# Contributing to Godrust
 
-Thank you for your interest in contributing to Godot-Rust Android! This is a fork of Godot 4.1.4 that replaces the rendering backend with a Rust-based wgpu implementation.
+Thank you for your interest in contributing to **Godrust**! Godrust is an Android-only fork of
+Godot 4.1.4 that replaces the rendering backend with a Rust/wgpu implementation and rebuilds the
+heavy engine internals (PCK, decoding, text, physics, audio) in Rust.
 
-## Getting Started
+## Getting started
 
 ### Prerequisites
 
@@ -11,66 +13,89 @@ Thank you for your interest in contributing to Godot-Rust Android! This is a for
 - Android SDK (API level 33)
 - Java 17
 - Python 3.10+
-- SCons
+- SCons 4.x
 
 ### Building
 
 ```bash
-# Run the bootstrap script to set up the Godot submodule and Rust toolchains
-./scripts/bootstrap.sh
+# Bootstrap: check tools, clone Godot 4.1.4-stable, apply patches, link the gdx_rust module
+./scripts/setup-engine.sh
 
-# Build debug template
-./scripts/build-android.sh ARCH=arm64 TARGET=template_debug
+# Build release templates (Rust + scons + Gradle)
+./scripts/build-templates.sh ARCH=arm64 TARGET=template_release
 
-# Build release template
-./scripts/build-android.sh ARCH=arm64 TARGET=template_release
+# Build debug templates
+./scripts/build-templates.sh ARCH=arm64 TARGET=template_debug
 ```
 
-## Development Workflow
+Pushes to `master` build the Android export templates (`.tpz` + `.aar`) for arm64 and arm32 in CI;
+releases are published from `v*` tags.
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Make your changes
-4. Run tests: `cargo test --workspace` and `./scripts/build-android.sh ARCH=arm64 TARGET=template_debug`
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to your fork (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
+## Development workflow
 
-## Code Style
+1. Fork the repository.
+2. Create a feature branch: `git checkout -b feature/amazing-feature`.
+3. Bootstrap the engine tree if you haven't: `./scripts/setup-engine.sh`.
+4. Make your changes — in `rust/` for Rust code, in `godot/` for engine code.
+5. Run tests: `cargo test --workspace` and build: `./scripts/build-templates.sh ARCH=arm64 TARGET=template_debug`.
+6. Export engine changes to the patch series: `./scripts/export-patches.sh`.
+7. Commit your changes: `git commit -m 'Add amazing feature'`.
+8. Push to your fork: `git push origin feature/amazing-feature`.
+9. Open a Pull Request.
+
+> **Important:** the `godot/` directory is never committed. The `patches/` directory is the source
+> of truth for every engine change. If your PR changes engine behavior, it must include the
+> regenerated patches.
+
+## Code style
 
 ### Rust
-- Follow standard Rust style (`cargo fmt --all`)
-- Run clippy before committing: `cargo clippy --workspace`
+
+- Follow standard Rust style: `cargo fmt --all`
+- Lint before committing: `cargo clippy --workspace`
 - All tests must pass: `cargo test --workspace`
+- Pin crate versions exactly (`=`); no wildcard dependencies
+- Cross the FFI in batches — no per-object calls in hot loops, no Godot types across the boundary
+- No panics across the FFI (release builds use `panic = "abort"`)
 
 ### C++
+
 - Follow Godot's existing code style
-- Use `clang-format` if available
+- Read the 4.1.4 source before editing a subsystem; do not invent Godot internals
+- Keep the C++ glue behind the `gdx_rust` module thin — it forwards, it does not implement
 
 ### Python
+
 - Follow PEP 8
 - Use type hints where possible
 
-## Pull Request Guidelines
+## Pull request guidelines
 
-- Keep PRs focused on a single feature or bug fix
-- Include tests for new functionality
-- Update documentation as needed
-- Ensure all CI checks pass
+- Keep PRs focused on a single feature or bug fix.
+- Include tests for new functionality; update golden/screenshot tests in `tracking/PARITY.md`.
+- Update `tracking/STUBS.md` and `tracking/PROFILE.md` when you stub something or land a
+  performance-relevant change (benchmarks on a real device).
+- Update documentation as needed.
+- Ensure all CI checks pass.
 
-## Reporting Issues
+## Reporting issues
 
 When reporting issues, please include:
-- Godot-Rust version/commit hash
-- Android device/OS version
+
+- Godrust version/commit hash
+- Android device/OS version and GPU
 - Steps to reproduce
 - Expected vs actual behavior
-- Relevant logs/screenshots
+- Relevant logs (`adb logcat`) or screenshots
 
-## Code of Conduct
+## Code of conduct
 
-This project follows the [Contributor Covenant Code of Conduct](https://www.contributor-covenant.org/version/2/1/code_of_conduct/). By participating, you are expected to uphold this code.
+This project follows the
+[Contributor Covenant Code of Conduct](https://www.contributor-covenant.org/version/2/1/code_of_conduct/).
+By participating, you are expected to uphold this code.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+By contributing to Godrust, you agree that your contributions will be licensed under the
+[MIT License](LICENSE). Third-party components keep their own licenses — see
+[README.md](README.md#third-party-components) for the full list and credits.

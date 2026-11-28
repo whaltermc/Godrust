@@ -80,8 +80,8 @@ jobs:
 
       - name: Setup Godot source (clone 4.1.4-stable + apply patches)
         run: |
-          chmod +x scripts/ci-setup-godot.sh
-          ./scripts/ci-setup-godot.sh
+          chmod +x scripts/ci-setup-engine.sh
+          ./scripts/ci-setup-engine.sh
 
       - name: Cache cargo build
         uses: actions/cache@v4
@@ -132,9 +132,8 @@ jobs:
           retention-days: 30
 
   release:
-    name: Create Release
+    name: Publish Templates to Releases
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -144,15 +143,52 @@ jobs:
         with:
           path: artifacts
 
-      - name: Create release
-        uses: softprops/action-gh-release@v1
+      - name: Publish versioned release (v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
         with:
           files: |
             artifacts/**/*.tpz
             artifacts/**/*.aar
           tag_name: ${{ github.ref_name }}
-          name: Godot-Rust Android Templates ${{ github.ref_name }}
+          name: Godrust Android Templates ${{ github.ref_name }}
+          body: |
+            Android export templates for **Godrust ${{ github.ref_name }}** (Godot 4.1.4-stable base, wgpu renderer).
+
+            | File | Purpose |
+            |------|---------|
+            | `*.tpz` | Export template bundle — install via Godot's template manager |
+            | `*.aar` | Prebuilt Android library (org.godotengine:godot-rust) |
+
+            Supported ABIs: arm64-v8a, armeabi-v7a. See [README](https://github.com/${{ github.repository }}#readme) for build instructions.
           draft: false
           prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          generate_release_notes: true
+
+      - name: Publish rolling "latest" release (master builds)
+        if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/**/*.tpz
+            artifacts/**/*.aar
+          tag_name: latest
+          target_commitish: ${{ github.sha }}
+          name: Godrust Android Templates (latest)
+          body: |
+            Rolling build of **Godrust** Android export templates from `master`.
+
+            - Commit: `${{ github.sha }}`
+            - Built: ${{ github.event.head_commit.timestamp || github.run_id }}
+
+            These templates are overwritten on every successful master build.
+            For stable, versioned downloads use the [tagged releases](https://github.com/${{ github.repository }}/releases).
+
+            | File | Purpose |
+            |------|---------|
+            | `*.tpz` | Export template bundle — install via Godot's template manager |
+            | `*.aar` | Prebuilt Android library (org.godotengine:godot-rust) |
+          draft: false
+          prerelease: true
+          make_latest: false
+          overwrite_files: true

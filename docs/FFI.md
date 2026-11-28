@@ -1,6 +1,6 @@
 # FFI rules
 
-1. Header is generated: `./scripts/gen-header.sh` (cbindgen) writes `godot-module/gdx_rust/gdx_ffi.h`. Never hand-edit after the first generation.
+1. Header is generated: `./scripts/gen-ffi-header.sh` (cbindgen) writes `godot-module/gdx_rust/gdx_ffi.h`. Never hand-edit after the first generation.
 2. Only `gdx_ffi` exports symbols. Prefix: `gdx_`.
 3. Types: `#[repr(C)]` structs of fixed-width integers/floats, opaque `u64` handles, `(*const u8, usize)` slices.
 4. Ownership: buffers returned by Rust are freed by a matching `gdx_*_free`. Buffers passed in are borrowed for the call only.
