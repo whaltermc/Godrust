@@ -82,6 +82,11 @@ jobs:
         run: |
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 
+      - name: Setup Godot source (clone 4.1.4-stable + apply patches)
+        run: |
+          chmod +x scripts/ci-setup-godot.sh
+          ./scripts/ci-setup-godot.sh
+
       - name: Cache cargo build
         uses: actions/cache@v4
         with:
