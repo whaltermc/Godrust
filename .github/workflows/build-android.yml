@@ -2,13 +2,9 @@ name: Build Android Templates
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - master
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Version tag (e.g., v4.1.4-godrust-1)'
-        required: true
 
 permissions:
   contents: write
@@ -20,8 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64, arm32, x86_64]
-        target: [template_release, template_debug]
+        arch: [arm64, arm32]
+        target: [template_release]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -70,7 +66,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('patches/*.patch', '**/gradle-wrapper.properties', '**/*.gradle') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
 
@@ -100,7 +96,6 @@ jobs:
           case "${{ matrix.arch }}" in
             arm64) RUST_TARGET="aarch64-linux-android" ;;
             arm32) RUST_TARGET="armv7-linux-androideabi" ;;
-            x86_64) RUST_TARGET="x86_64-linux-android" ;;
           esac
           cd rust
           cargo build --release --target "$RUST_TARGET" -p gdx_ffi
@@ -125,7 +120,7 @@ jobs:
           JAVA_HOME: ${{ env.JAVA_HOME }}
         run: |
           cd godot/platform/android/java
-          ./gradlew generateGodotTemplates --no-daemon
+          ./gradlew generateGodotTemplates --no-daemon -Dorg.gradle.java.home="$JAVA_HOME" --build-cache --stacktrace
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -133,7 +128,6 @@ jobs:
           name: godot-templates-${{ matrix.arch }}-${{ matrix.target }}
           path: |
             godot/bin/*.tpz
-            godot/bin/*.apk
             godot/bin/*.aar
           retention-days: 30
 
@@ -155,7 +149,6 @@ jobs:
         with:
           files: |
             artifacts/**/*.tpz
-            artifacts/**/*.apk
             artifacts/**/*.aar
           tag_name: ${{ github.ref_name }}
           name: Godot-Rust Android Templates ${{ github.ref_name }}

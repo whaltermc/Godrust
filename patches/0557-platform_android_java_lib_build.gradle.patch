@@ -1,0 +1,22 @@
+diff --git a/platform/android/java/lib/build.gradle b/platform/android/java/lib/build.gradle
+index 4340250..7caf156 100644
+--- a/platform/android/java/lib/build.gradle
++++ b/platform/android/java/lib/build.gradle
+@@ -4,7 +4,7 @@ plugins {
+ }
+ 
+ ext {
+-    PUBLISH_ARTIFACT_ID = 'godot'
++    PUBLISH_ARTIFACT_ID = 'godot-rust'
+ }
+ 
+ apply from: "../scripts/publish-module.gradle"
+@@ -123,7 +123,7 @@ android {
+             outputSuffix = "${outputSuffix}.dev"
+         }
+         variant.outputs.all { output ->
+-            output.outputFileName = "godot-lib.${outputSuffix}.aar"
++            output.outputFileName = "godot-rust-lib.${outputSuffix}.aar"
+         }
+ 
+         // Find scons' executable path
