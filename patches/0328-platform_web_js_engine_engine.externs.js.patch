@@ -1,0 +1,10 @@
+diff --git a/platform/web/js/engine/engine.externs.js b/platform/web/js/engine/engine.externs.js
+deleted file mode 100644
+index 35a66a9..0000000
+--- a/platform/web/js/engine/engine.externs.js
++++ /dev/null
+@@ -1,4 +0,0 @@
+-var Godot;
+-var WebAssembly = {};
+-WebAssembly.instantiate = function(buffer, imports) {};
+-WebAssembly.instantiateStreaming = function(response, imports) {};

@@ -1,0 +1,12 @@
+diff --git a/drivers/winmidi/SCsub b/drivers/winmidi/SCsub
+deleted file mode 100644
+index 4e1b5f2..0000000
+--- a/drivers/winmidi/SCsub
++++ /dev/null
+@@ -1,6 +0,0 @@
+-#!/usr/bin/env python
+-
+-Import("env")
+-
+-# Driver source files
+-env.add_source_files(env.drivers_sources, "*.cpp")

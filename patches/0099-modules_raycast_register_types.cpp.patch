@@ -1,0 +1,39 @@
+diff --git a/modules/raycast/register_types.cpp b/modules/raycast/register_types.cpp
+index dc7bb0c..3112f9e 100644
+--- a/modules/raycast/register_types.cpp
++++ b/modules/raycast/register_types.cpp
+@@ -30,9 +30,11 @@
+ 
+ #include "register_types.h"
+ 
++#ifdef BUILTIN_EMBREE
+ #include "lightmap_raycaster_embree.h"
+-#include "raycast_occlusion_cull.h"
+ #include "static_raycaster_embree.h"
++#endif
++#include "raycast_occlusion_cull.h"
+ 
+ RaycastOcclusionCull *raycast_occlusion_cull = nullptr;
+ 
+@@ -41,9 +43,11 @@ void initialize_raycast_module(ModuleInitializationLevel p_level) {
+ 		return;
+ 	}
+ 
++#ifdef BUILTIN_EMBREE
+ #ifdef TOOLS_ENABLED
+ 	LightmapRaycasterEmbree::make_default_raycaster();
+ 	StaticRaycasterEmbree::make_default_raycaster();
++#endif
+ #endif
+ 	raycast_occlusion_cull = memnew(RaycastOcclusionCull);
+ }
+@@ -56,7 +60,9 @@ void uninitialize_raycast_module(ModuleInitializationLevel p_level) {
+ 	if (raycast_occlusion_cull) {
+ 		memdelete(raycast_occlusion_cull);
+ 	}
++#ifdef BUILTIN_EMBREE
+ #ifdef TOOLS_ENABLED
+ 	StaticRaycasterEmbree::free();
+ #endif
++#endif
+ }

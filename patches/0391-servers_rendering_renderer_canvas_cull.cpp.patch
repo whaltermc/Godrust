@@ -1,0 +1,21 @@
+diff --git a/servers/rendering/renderer_canvas_cull.cpp b/servers/rendering/renderer_canvas_cull.cpp
+index de46003..2eb5294 100644
+--- a/servers/rendering/renderer_canvas_cull.cpp
++++ b/servers/rendering/renderer_canvas_cull.cpp
+@@ -32,7 +32,6 @@
+ 
+ #include "core/math/geometry_2d.h"
+ #include "renderer_viewport.h"
+-#include "rendering_server_default.h"
+ #include "rendering_server_globals.h"
+ #include "servers/rendering/storage/texture_storage.h"
+ 
+@@ -185,7 +184,7 @@ void RendererCanvasCull::_attach_canvas_item_for_draw(RendererCanvasCull::Item *
+ 		//something to draw?
+ 
+ 		if (ci->update_when_visible) {
+-			RenderingServerDefault::redraw_request();
++			// No change tracking in the wgpu-only fork (was RenderingServerDefault::redraw_request).
+ 		}
+ 
+ 		if (ci->commands != nullptr || ci->copy_back_buffer) {

@@ -1,0 +1,46 @@
+diff --git a/platform/android/os_android.cpp b/platform/android/os_android.cpp
+index c040d8c..8855de2 100644
+--- a/platform/android/os_android.cpp
++++ b/platform/android/os_android.cpp
+@@ -646,24 +646,16 @@ Size2i OS_Android::get_display_size() const {
+ }
+ 
+ void OS_Android::set_opengl_extensions(const char *p_gl_extensions) {
+-#if defined(GLES3_ENABLED)
+-	ERR_FAIL_NULL(p_gl_extensions);
+-	gl_extensions = p_gl_extensions;
+-#endif
++	// No GL driver in this fork; the Java side still calls this on startup.
++	(void)p_gl_extensions;
+ }
+ 
+ void OS_Android::set_native_window(ANativeWindow *p_native_window) {
+-#if defined(VULKAN_ENABLED)
+ 	native_window = p_native_window;
+-#endif
+ }
+ 
+ ANativeWindow *OS_Android::get_native_window() const {
+-#if defined(VULKAN_ENABLED)
+ 	return native_window;
+-#else
+-	return nullptr;
+-#endif
+ }
+ 
+ void OS_Android::vibrate_handheld(int p_duration_ms) {
+@@ -726,14 +718,6 @@ OS_Android::OS_Android(GodotJavaWrapper *p_godot_java, GodotIOJavaWrapper *p_god
+ 
+ 	main_loop = nullptr;
+ 
+-#if defined(GLES3_ENABLED)
+-	gl_extensions = nullptr;
+-#endif
+-
+-#if defined(VULKAN_ENABLED)
+-	native_window = nullptr;
+-#endif
+-
+ 	godot_java = p_godot_java;
+ 	godot_io_java = p_godot_io_java;
+ 

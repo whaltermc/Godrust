@@ -1,0 +1,12 @@
+diff --git a/platform/android/SCsub b/platform/android/SCsub
+index dfc921c..87c0c08 100644
+--- a/platform/android/SCsub
++++ b/platform/android/SCsub
+@@ -21,7 +21,6 @@ android_files = [
+     "android_keys_utils.cpp",
+     "display_server_android.cpp",
+     "plugin/godot_plugin_jni.cpp",
+-    "vulkan_context_android.cpp",
+ ]
+ 
+ env_android = env.Clone()

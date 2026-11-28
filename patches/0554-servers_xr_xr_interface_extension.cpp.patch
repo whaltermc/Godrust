@@ -1,0 +1,30 @@
+diff --git a/servers/xr/xr_interface_extension.cpp b/servers/xr/xr_interface_extension.cpp
+index 93042ba..879dbdb 100644
+--- a/servers/xr/xr_interface_extension.cpp
++++ b/servers/xr/xr_interface_extension.cpp
+@@ -29,7 +29,6 @@
+ /**************************************************************************/
+ 
+ #include "xr_interface_extension.h"
+-#include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+ #include "servers/rendering/rendering_server_globals.h"
+ 
+ void XRInterfaceExtension::_bind_methods() {
+@@ -315,12 +314,11 @@ void XRInterfaceExtension::end_frame() {
+ }
+ 
+ RID XRInterfaceExtension::get_render_target_texture(RID p_render_target) {
+-	// In due time this will need to be enhance to return the correct INTERNAL RID for the chosen rendering engine.
+-	// So once a GLES driver is implemented we'll return that and the implemented plugin needs to handle this correctly too.
+-	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+-	ERR_FAIL_NULL_V_MSG(texture_storage, RID(), "Texture storage not setup");
+-
+-	return texture_storage->render_target_get_rd_texture(p_render_target);
++	// wgpu-only fork: renderer_rd/storage_rd is deleted (Phase 6 M2). XR
++	// interfaces can't obtain an RD texture; a wgpu XR bridge will return the
++	// Rust-side render-target texture here.
++	(void)p_render_target;
++	return RID();
+ }
+ 
+ /*

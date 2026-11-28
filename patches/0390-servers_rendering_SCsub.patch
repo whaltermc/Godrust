@@ -1,0 +1,10 @@
+diff --git a/servers/rendering/SCsub b/servers/rendering/SCsub
+index cf26ca0..62a4882 100644
+--- a/servers/rendering/SCsub
++++ b/servers/rendering/SCsub
+@@ -5,5 +5,4 @@ Import("env")
+ env.add_source_files(env.servers_sources, "*.cpp")
+ 
+ SConscript("dummy/SCsub")
+-SConscript("renderer_rd/SCsub")
+ SConscript("storage/SCsub")

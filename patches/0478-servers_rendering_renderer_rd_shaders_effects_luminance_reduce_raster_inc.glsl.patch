@@ -1,0 +1,17 @@
+diff --git a/servers/rendering/renderer_rd/shaders/effects/luminance_reduce_raster_inc.glsl b/servers/rendering/renderer_rd/shaders/effects/luminance_reduce_raster_inc.glsl
+deleted file mode 100644
+index b8860f6..0000000
+--- a/servers/rendering/renderer_rd/shaders/effects/luminance_reduce_raster_inc.glsl
++++ /dev/null
+@@ -1,11 +0,0 @@
+-
+-layout(push_constant, std430) uniform PushConstant {
+-	ivec2 source_size;
+-	ivec2 dest_size;
+-
+-	float exposure_adjust;
+-	float min_luminance;
+-	float max_luminance;
+-	uint pad1;
+-}
+-settings;

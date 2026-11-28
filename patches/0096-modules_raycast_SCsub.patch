@@ -1,0 +1,21 @@
+diff --git a/modules/raycast/SCsub b/modules/raycast/SCsub
+index 209ebab..553cc3a 100644
+--- a/modules/raycast/SCsub
++++ b/modules/raycast/SCsub
+@@ -115,7 +115,8 @@ if env["builtin_embree"]:
+     env.modules_sources += thirdparty_obj
+ 
+ 
+-# Godot source files
++# Godot source files - always compile to provide init/uninit functions
++# (the embree-dependent parts are guarded by #ifdef BUILTIN_EMBREE in the .cpp files)
+ 
+ module_obj = []
+ 
+@@ -123,4 +124,5 @@ env_raycast.add_source_files(module_obj, "*.cpp")
+ env.modules_sources += module_obj
+ 
+ # Needed to force rebuilding the module files when the thirdparty library is updated.
+-env.Depends(module_obj, thirdparty_obj)
++if env["builtin_embree"]:
++    env.Depends(module_obj, thirdparty_obj)

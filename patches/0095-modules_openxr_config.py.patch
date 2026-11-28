@@ -1,0 +1,18 @@
+diff --git a/modules/openxr/config.py b/modules/openxr/config.py
+index 92aaf06..354ebbd 100644
+--- a/modules/openxr/config.py
++++ b/modules/openxr/config.py
+@@ -1,9 +1,8 @@
+ def can_build(env, platform):
+-    if platform in ("linuxbsd", "windows", "android", "macos"):
+-        return env["openxr"] and not env["disable_3d"]
+-    else:
+-        # not supported on these platforms
+-        return False
++    # Disabled in the wgpu-only Android fork: openxr_vulkan_extension.cpp needs
++    # drivers/vulkan (deleted in Phase 6 M2). XR returns once a wgpu XR bridge
++    # exists (docs/phases/06-cleanup-and-parity.md, M1).
++    return False
+ 
+ 
+ def configure(env):

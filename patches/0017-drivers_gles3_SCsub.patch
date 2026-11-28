@@ -1,0 +1,16 @@
+diff --git a/drivers/gles3/SCsub b/drivers/gles3/SCsub
+deleted file mode 100644
+index 506312d..0000000
+--- a/drivers/gles3/SCsub
++++ /dev/null
+@@ -1,10 +0,0 @@
+-#!/usr/bin/env python
+-
+-Import("env")
+-
+-env.add_source_files(env.drivers_sources, "*.cpp")
+-
+-SConscript("shaders/SCsub")
+-SConscript("storage/SCsub")
+-SConscript("effects/SCsub")
+-SConscript("environment/SCsub")

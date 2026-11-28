@@ -1,0 +1,11 @@
+diff --git a/platform/android/java/gradle/wrapper/gradle-wrapper.properties b/platform/android/java/gradle/wrapper/gradle-wrapper.properties
+index aa991fc..070cb70 100644
+--- a/platform/android/java/gradle/wrapper/gradle-wrapper.properties
++++ b/platform/android/java/gradle/wrapper/gradle-wrapper.properties
+@@ -1,5 +1,5 @@
+ distributionBase=GRADLE_USER_HOME
+ distributionPath=wrapper/dists
+-distributionUrl=https\://services.gradle.org/distributions/gradle-7.4.2-bin.zip
++distributionUrl=https\://services.gradle.org/distributions/gradle-7.6-bin.zip
+ zipStoreBase=GRADLE_USER_HOME
+ zipStorePath=wrapper/dists
