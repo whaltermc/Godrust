@@ -6,7 +6,7 @@
 | finish | Rust shutdown | Phase 2 | stubbed |
 | has_changed | Rust change tracking | Phase 2 | stubbed |
 | get_rendering_info | Rust render stats | Phase 2 | stubbed |
-| canvas_item_create | Rust canvas item | Phase 2 | stubbed |
+| canvas_item_create | Rust canvas item | Phase 2 | implemented (C++ handle layer, FFI pending) |
 | canvas_item_add_texture_rect | Rust 2D rendering | Phase 2 | stubbed |
 | canvas_item_add_texture_rect_region | Rust 2D rendering | Phase 2 | stubbed |
 | canvas_item_add_line | Rust 2D rendering | Phase 2 | stubbed |

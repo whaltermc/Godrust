@@ -6,6 +6,11 @@
 
 static const uint32_t GDX_EXPECTED_ABI = 1;
 
+// Canvas item handle allocator. Returns valid (non-zero) RIDs so Godot's
+// scene tree can reference them. Actual canvas item data lives on the Rust
+// side once the canvas-item FFI is added; for now this is the handle layer.
+static uint64_t canvas_item_next_id = 1;
+
 void RenderingServerWgpu::init() {
 	ERR_FAIL_COND_MSG(GDX_EXPECTED_ABI != gdx_abi_version(),
 			"RenderingServerWgpu: Rust/C++ ABI version mismatch.");
@@ -1200,7 +1205,7 @@ void RenderingServerWgpu::canvas_texture_set_texture_repeat(RID  p_canvas_textur
 }
 
 RID RenderingServerWgpu::canvas_item_create() {
-	return RID();
+	return RID::from_uint64(canvas_item_next_id++);
 }
 
 void RenderingServerWgpu::canvas_item_set_parent(RID  p_item, RID  p_parent) {
