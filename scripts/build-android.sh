@@ -17,14 +17,15 @@ esac
 
 [ -d "$ROOT/godot/.git" ] || { echo "Run ./scripts/bootstrap.sh first"; exit 1; }
 
+# Use Java 17 for Gradle 7.6 compatibility
+export JAVA_HOME="/data/data/com.termux/files/usr/lib/jvm/java-17-openjdk"
+export PATH="$JAVA_HOME/bin:$PATH"
+
 # --- Rust build ---
 if [ "$RUST_BUILD" != "skip" ]; then
   echo "== Rust ($RUST_TARGET) =="
   ( cd "$ROOT/rust" && cargo build --release --target "$RUST_TARGET" -p gdx_ffi )
-  # Copy staticlib to where godot-module/gdx_rust SCsub expects it
   mkdir -p "$ROOT/rust/target/$RUST_TARGET/release"
-  # The SCsub expects libgdx_ffi.a in target/<triple>/release/
-  # Already there from cargo build
 fi
 
 # --- Godot build ---
@@ -33,6 +34,6 @@ echo "== Godot ($ARCH, $TARGET) =="
 
 # --- Gradle templates ---
 echo "== Gradle templates =="
-( cd "$ROOT/godot/platform/android/java" && ./gradlew generateGodotTemplates )
+( cd "$ROOT/godot/platform/android/java" && JAVA_HOME="/data/data/com.termux/files/usr/lib/jvm/java-17-openjdk" ./gradlew generateGodotTemplates --no-daemon )
 
 echo "Done. Templates are in godot/bin/"

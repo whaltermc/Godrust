@@ -23,5 +23,8 @@ git rev-parse HEAD > "$ROOT/build/GODOT_BASE_COMMIT"
 
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android || true
 
+# Make gradlew executable
+chmod +x "$GODOT_DIR/platform/android/java/gradlew"
+
 echo "Godot $TAG ready in $GODOT_DIR (branch rust-android)."
 echo "Next: ./scripts/build-android.sh, then give your agent AGENTS.md and docs/PROMPT.md."
