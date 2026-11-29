@@ -151,6 +151,8 @@ static bool surface_configured = false;
 
 // Default canvas shader handle (created in init).
 static uint64_t default_canvas_shader = 0;
+// Default canvas pipeline handle (created in init from vertex+fragment stages).
+static uint64_t default_canvas_pipeline = 0;
 
 // Texture store: maps Godot texture RID local_index -> wgpu texture handle.
 // Uses HashMap to avoid large sparse Vector allocations.
@@ -170,6 +172,15 @@ enum ResourceType : uint8_t {
     RES_SHADER = 2,
 };
 static HashMap<uint32_t, ResourceType> resource_types;
+
+// Shader stage tracking: vertex and fragment handles per shader RID.
+struct ShaderStageData {
+    uint64_t vertex_handle = 0;
+    uint64_t fragment_handle = 0;
+    bool vertex_ready = false;
+    bool fragment_ready = false;
+};
+static HashMap<uint32_t, ShaderStageData> shader_stages;
 
 static inline CanvasItemData &canvas_item_data(RID p_item) {
     if (!p_item.is_valid()) {
@@ -193,8 +204,8 @@ void RenderingServerWgpu::init() {
 	ERR_FAIL_COND_MSG(gpu_handle == 0, "RenderingServerWgpu: gdx_gpu_create_context failed.");
 	print_line("RenderingServerWgpu: Rust renderer initialised.");
 
-	// Create default canvas shader for 2D rendering.
-	static const char *canvas_wgsl = R"(
+	// Create default canvas shader for 2D rendering — separate vertex and fragment stages.
+	static const char *canvas_vs_wgsl = R"(
 struct VertexOutput {
 	@builtin(position) position: vec4<f32>,
 	@location(0) color: vec4<f32>,
@@ -204,7 +215,6 @@ struct VertexOutput {
 @vertex
 fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOutput {
 	var output: VertexOutput;
-	// Full-screen triangle covering the viewport
 	let x = f32(i32(idx) * 2 - 2);
 	let y = f32(i32(idx) % 2 * 2 - 2);
 	output.position = vec4<f32>(x, y, 0.0, 1.0);
@@ -212,14 +222,18 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOutput {
 	output.uv = vec2<f32>(f32(i32(idx) % 2), f32(i32(idx) / 2));
 	return output;
 }
-
+)";
+	static const char *canvas_fs_wgsl = R"(
 @fragment
 fn fs_main(@location(0) color: vec4<f32>, @location(1) uv: vec2<f32>) -> @location(0) vec4<f32> {
 	return color;
 }
 )";
-	default_canvas_shader = gfx_shader_create(gpu_handle, reinterpret_cast<const uint8_t *>(canvas_wgsl), strlen(canvas_wgsl));
-	print_line("RenderingServerWgpu: Default canvas shader created.");
+	uint64_t vs_handle = gfx_shader_create(gpu_handle, reinterpret_cast<const uint8_t *>(canvas_vs_wgsl), strlen(canvas_vs_wgsl));
+	uint64_t fs_handle = gfx_shader_create(gpu_handle, reinterpret_cast<const uint8_t *>(canvas_fs_wgsl), strlen(canvas_fs_wgsl));
+	default_canvas_shader = fs_handle; // store fragment handle as default shader
+	default_canvas_pipeline = gfx_pipeline_create_from_stages(gpu_handle, vs_handle, fs_handle, 1); // RGBA8Unorm
+	print_line("RenderingServerWgpu: Default canvas pipeline created.");
 }
 
 void RenderingServerWgpu::finish() {
@@ -387,6 +401,7 @@ RID RenderingServerWgpu::shader_create() {
 	uint32_t local_idx = (uint32_t)shader_next_id++;
 	shader_store[local_idx] = 0; // placeholder: WGSL shader created in Phase 3
 	resource_types[local_idx] = RES_SHADER;
+	shader_stages[local_idx] = ShaderStageData();
 	return RID::from_uint64(local_idx);
 }
 
@@ -400,23 +415,29 @@ void RenderingServerWgpu::shader_set_code(RID  p_shader, const String & p_code) 
 		return;
 	}
 
+	ShaderStageData &stages = shader_stages[local_idx];
+
+	// Determine stage: if vertex not set yet, this is vertex; otherwise fragment.
+	bool is_vertex = !stages.vertex_ready;
+
 	// Convert Godot shader source (GLSL/Vulkan-flavoured from ShaderCompiler) to WGSL.
 	const CharString &utf8 = p_code.utf8();
 	uintptr_t wgsl_len = 0;
 	uint8_t *wgsl_ptr = nullptr;
 	const uint8_t *src_ptr = reinterpret_cast<const uint8_t *>(utf8.get_data());
 	const uint8_t *ver_ptr = reinterpret_cast<const uint8_t *>("4.1.4");
+	uint32_t stage = is_vertex ? 0u : 1u; // 0=vertex, 1=fragment
 	int rc = gfx_shader_convert(
 		src_ptr,
 		(uintptr_t)utf8.length(),
-		0u,
+		stage,
 		ver_ptr,
 		5u,
 		&wgsl_ptr,
 		&wgsl_len
 	);
 	if (rc != 0 || wgsl_ptr == nullptr) {
-		print_line("RenderingServerWgpu: gfx_shader_convert failed for shader.");
+		print_line("RenderingServerWgpu: gfx_shader_convert failed for shader stage.");
 		return;
 	}
 
@@ -425,8 +446,17 @@ void RenderingServerWgpu::shader_set_code(RID  p_shader, const String & p_code) 
 	gfx_shader_buffer_free(wgsl_ptr, wgsl_len);
 
 	if (shader_handle != 0) {
-		shader_store[local_idx] = shader_handle;
-		print_line("RenderingServerWgpu: Shader module created from WGSL.");
+		if (is_vertex) {
+			stages.vertex_handle = shader_handle;
+			stages.vertex_ready = true;
+			print_line("RenderingServerWgpu: Vertex shader module created from WGSL.");
+		} else {
+			stages.fragment_handle = shader_handle;
+			stages.fragment_ready = true;
+			print_line("RenderingServerWgpu: Fragment shader module created from WGSL.");
+		}
+		// Store the active handle for pipeline creation (prefer fragment if both ready)
+		shader_store[local_idx] = stages.fragment_handle != 0 ? stages.fragment_handle : stages.vertex_handle;
 	} else {
 		print_line("RenderingServerWgpu: gfx_shader_create failed.");
 	}
@@ -2023,18 +2053,109 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 		if (!data.visible || data.draw_cmds.is_empty()) {
 			continue;
 		}
+		const CanvasItemDrawCmd *cmds_ptr = data.draw_cmds.ptrw();
 		for (int j = 0; j < data.draw_cmds.size(); ++j) {
+			const CanvasItemDrawCmd &cmd = cmds_ptr[j];
 			DrawCmd dc;
-			dc.pipeline_handle = default_canvas_shader; // use default canvas pipeline
-			dc.bind_group_handle = 0; // placeholder: bind group TBD
-			dc.vertex_buffer = 0; // placeholder: vertex buffer TBD
-			dc.index_buffer = 0; // placeholder: index buffer TBD
+			dc.pipeline_handle = default_canvas_pipeline; // use default canvas pipeline
+			dc.bind_group_handle = 0;
+			dc.vertex_buffer = 0;
+			dc.index_buffer = 0;
 			dc.index_count = 0;
 			dc.instance_count = 1;
 			dc.first_index = 0;
 			dc.vertex_offset = 0;
 			dc.first_instance = 0;
 			dc.sort_key = (uint64_t)data.z_index << 32 | (uint64_t)data.draw_index;
+			dc.cmd_type = (uint32_t)cmd.type;
+			dc.texture_handle = 0;
+
+			switch (cmd.type) {
+				case CanvasItemDrawCmd::LINE: {
+					dc.param0 = (float)cmd.line_from.x;
+					dc.param1 = (float)cmd.line_from.y;
+					dc.param2 = (float)cmd.line_to.x;
+					dc.param3 = (float)cmd.line_to.y;
+					dc.param4 = cmd.line_color.r;
+					dc.param5 = cmd.line_color.g;
+					dc.param6 = cmd.line_color.b;
+					dc.param7 = cmd.line_color.a;
+					dc.param8 = cmd.line_width;
+					dc.param9 = cmd.line_antialiased ? 1.0f : 0.0f;
+					break;
+				}
+				case CanvasItemDrawCmd::RECT: {
+					dc.param0 = (float)cmd.rect.position.x;
+					dc.param1 = (float)cmd.rect.position.y;
+					dc.param2 = (float)cmd.rect.size.x;
+					dc.param3 = (float)cmd.rect.size.y;
+					dc.param4 = cmd.rect_color.r;
+					dc.param5 = cmd.rect_color.g;
+					dc.param6 = cmd.rect_color.b;
+					dc.param7 = cmd.rect_color.a;
+					break;
+				}
+				case CanvasItemDrawCmd::CIRCLE: {
+					dc.param0 = (float)cmd.circle_pos.x;
+					dc.param1 = (float)cmd.circle_pos.y;
+					dc.param2 = cmd.circle_radius;
+					dc.param3 = cmd.color.r;
+					dc.param4 = cmd.color.g;
+					dc.param5 = cmd.color.b;
+					dc.param6 = cmd.color.a;
+					break;
+				}
+				case CanvasItemDrawCmd::TEXTURE_RECT:
+				case CanvasItemDrawCmd::TEXTURE_RECT_REGION: {
+					dc.param0 = (float)cmd.rect.position.x;
+					dc.param1 = (float)cmd.rect.position.y;
+					dc.param2 = (float)cmd.rect.size.x;
+					dc.param3 = (float)cmd.rect.size.y;
+					dc.param4 = cmd.color.r;
+					dc.param5 = cmd.color.g;
+					dc.param6 = cmd.color.b;
+					dc.param7 = cmd.color.a;
+					dc.param8 = (float)cmd.src_rect.position.x;
+					dc.param9 = (float)cmd.src_rect.position.y;
+					// Texture handle from RID
+					if (cmd.texture.is_valid()) {
+						uint32_t tidx = cmd.texture.get_local_index();
+						if (texture_store.has(tidx)) {
+							dc.texture_handle = texture_store[tidx];
+						}
+					}
+					break;
+				}
+				case CanvasItemDrawCmd::PRIMITIVE:
+				case CanvasItemDrawCmd::POLYGON: {
+					// Pack up to 8 points into params
+					int npts = cmd.points.size();
+					if (npts > 0) {
+						dc.param0 = (float)npts;
+						dc.param1 = (float)cmd.points[0].x;
+						dc.param2 = (float)cmd.points[0].y;
+						if (npts > 1) {
+							dc.param3 = (float)cmd.points[1].x;
+							dc.param4 = (float)cmd.points[1].y;
+						}
+						if (npts > 2) {
+							dc.param5 = (float)cmd.points[2].x;
+							dc.param6 = (float)cmd.points[2].y;
+						}
+						if (npts > 3) {
+							dc.param7 = (float)cmd.points[3].x;
+							dc.param8 = (float)cmd.points[3].y;
+						}
+						if (npts > 4) {
+							dc.param9 = (float)cmd.points[4].x;
+							// param10 would be needed for points[4].y - not available in DrawCmd
+						}
+					}
+					break;
+				}
+				default:
+					break;
+			}
 			gfx_draw_list_append(draw_list, &dc);
 		}
 		// Clear per-frame commands after submission.

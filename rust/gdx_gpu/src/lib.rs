@@ -1491,8 +1491,10 @@ pub unsafe fn gfx_render_graph_pass_count(handle: u64) -> i32 {
 pub struct DrawListHandle(pub u64);
 
 /// A single draw command (POD, sorted by material/shader/state).
+/// Carries both GPU resource handles and inline 2D geometry parameters
+/// so canvas commands can be rendered without per-object FFI calls.
 #[repr(C)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq)]
 pub struct DrawCmd {
     pub pipeline_handle: u64,
     pub bind_group_handle: u64,
@@ -1504,6 +1506,20 @@ pub struct DrawCmd {
     pub vertex_offset: i32,
     pub first_instance: u32,
     pub sort_key: u64, // used for draw-list sorting
+
+    // Inline 2D geometry parameters (interpreted based on cmd_type).
+    pub cmd_type: u32, // 0=line, 1=rect, 2=circle, 3=texture_rect, 4=primitive, 5=polygon
+    pub param0: f32,   // x1 / rect_x / from_x / pos_x
+    pub param1: f32,   // y1 / rect_y / from_y / pos_y
+    pub param2: f32,   // x2 / rect_w / to_x / radius
+    pub param3: f32,   // y2 / rect_h / to_y / thickness
+    pub param4: f32,   // color.r / tile / uvs.x
+    pub param5: f32,   // color.g / transpose / uvs.y
+    pub param6: f32,   // color.b / src_rect.x
+    pub param7: f32,   // color.a / src_rect.y
+    pub param8: f32,   // src_rect.w / uvs.z
+    pub param9: f32,   // src_rect.h / uvs.w
+    pub texture_handle: u64,
 }
 
 /// Draw list storage.
@@ -1622,8 +1638,8 @@ fn texture_views() -> &'static Mutex<HashMap<u64, wgpu::TextureView>> {
     TEXTURE_VIEWS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Pipeline cache keyed by (shader_handle, surface_format).
-type PipelineCacheKey = (u64, u32);
+/// Pipeline cache keyed by (vertex_handle, fragment_handle, surface_format).
+type PipelineCacheKey = (u64, u64, u32);
 
 type PipelineCacheMap = HashMap<PipelineCacheKey, u64>;
 
@@ -1631,6 +1647,15 @@ static PIPELINE_CACHE: OnceLock<Mutex<PipelineCacheMap>> = OnceLock::new();
 
 fn pipeline_cache() -> &'static Mutex<HashMap<PipelineCacheKey, u64>> {
     PIPELINE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Maps pipeline_handle -> (vertex_handle, fragment_handle) for lookup at draw time.
+type PipelineStagesMap = HashMap<u64, (u64, u64)>;
+
+static PIPELINE_STAGES: OnceLock<Mutex<PipelineStagesMap>> = OnceLock::new();
+
+fn pipeline_stages() -> &'static Mutex<HashMap<u64, (u64, u64)>> {
+    PIPELINE_STAGES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Default canvas 2D shader source (WGSL). Draws textured/colored quads.
@@ -1663,13 +1688,14 @@ fn fs_main(@location(0) color: vec4<f32>, @location(1) uv: vec2<f32>, @binding(0
 }
 "#;
 
-/// Create or retrieve a render pipeline for a shader + surface format combo.
+/// Create or retrieve a render pipeline for vertex + fragment shader + surface format combo.
 fn get_or_create_pipeline(
     device: &wgpu::Device,
-    shader_handle: u64,
+    vertex_shader_handle: u64,
+    fragment_shader_handle: u64,
     surface_format: u32,
 ) -> Option<u64> {
-    let key = (shader_handle, surface_format);
+    let key = (vertex_shader_handle, fragment_shader_handle, surface_format);
 
     // Check cache first.
     {
@@ -1686,7 +1712,11 @@ fn get_or_create_pipeline(
         Ok(s) => s,
         Err(_) => return None,
     };
-    let shader = match shaders.get(&shader_handle) {
+    let vertex_shader = match shaders.get(&vertex_shader_handle) {
+        Some(s) => s,
+        None => return None,
+    };
+    let fragment_shader = match shaders.get(&fragment_shader_handle) {
         Some(s) => s,
         None => return None,
     };
@@ -1701,7 +1731,7 @@ fn get_or_create_pipeline(
         label: Some("canvas_pipeline"),
         layout: None,
         vertex: wgpu::VertexState {
-            module: shader,
+            module: vertex_shader,
             entry_point: Some("vs_main"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[],
@@ -1722,7 +1752,7 @@ fn get_or_create_pipeline(
             alpha_to_coverage_enabled: false,
         },
         fragment: Some(wgpu::FragmentState {
-            module: shader,
+            module: fragment_shader,
             entry_point: Some("fs_main"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
@@ -1747,6 +1777,65 @@ fn get_or_create_pipeline(
     }
 
     Some(pipeline_handle)
+}
+
+/// Create a render pipeline from separate vertex and fragment shader modules.
+/// Returns a pipeline handle that can be used in DrawCmd.pipeline_handle.
+pub unsafe fn gfx_pipeline_create_from_stages(
+    gpu_handle: u64,
+    vertex_shader_handle: u64,
+    fragment_shader_handle: u64,
+    surface_format: u32,
+) -> u64 {
+    // Verify GPU context exists.
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    if contexts.get(&gpu_handle).is_none() {
+        return 0;
+    }
+
+    // Verify both shaders exist.
+    let shaders = match shader_modules().lock() {
+        Ok(s) => s,
+        Err(_) => return 0,
+    };
+    if shaders.get(&vertex_shader_handle).is_none()
+        || shaders.get(&fragment_shader_handle).is_none()
+    {
+        return 0;
+    }
+
+    // Create the pipeline using a temporary device reference.
+    let device = {
+        let ctx = match contexts.get(&gpu_handle) {
+            Some(c) => c,
+            None => return 0,
+        };
+        ctx.device.clone()
+    };
+
+    let pipeline_handle = match get_or_create_pipeline(
+        &device,
+        vertex_shader_handle,
+        fragment_shader_handle,
+        surface_format,
+    ) {
+        Some(h) => h,
+        None => return 0,
+    };
+
+    // Record the stage mapping for draw-time lookup.
+    {
+        let mut stages = match pipeline_stages().lock() {
+            Ok(s) => s,
+            Err(_) => return pipeline_handle,
+        };
+        stages.insert(pipeline_handle, (vertex_shader_handle, fragment_shader_handle));
+    }
+
+    pipeline_handle
 }
 
 /// Execute a draw list against a surface: create pipelines, bind textures,
@@ -1845,64 +1934,263 @@ pub unsafe fn gfx_draw_list_execute(
         return -4; // no shader available
     }
 
-    // Create vertex buffer for all commands (simple quad per command).
-    // Each draw command draws one textured quad (4 vertices, 6 indices).
+    // Create per-command geometry and upload to vertex/index buffers.
     // Vertex layout: pos(2) + color(4) + uv(2) = 8 f32 per vertex.
-    let vertex_count = cmds.len() * 4;
-    let mut vertices: Vec<f32> = Vec::with_capacity(vertex_count * 8);
+    let mut all_vertices: Vec<f32> = Vec::new();
+    let mut all_indices: Vec<u16> = Vec::new();
+    let mut draw_infos: Vec<(u32, u32)> = Vec::new(); // (vertex_count, index_count)
 
-    for _cmd in &cmds {
-        // Default quad: unit square centered at origin
-        let quads: [(f32, f32); 4] = [
-            (-0.5, -0.5),
-            (0.5, -0.5),
-            (0.5, 0.5),
-            (-0.5, 0.5),
+    for cmd in &cmds {
+        let color = [
+            cmd.param4.clamp(0.0, 1.0),
+            cmd.param5.clamp(0.0, 1.0),
+            cmd.param6.clamp(0.0, 1.0),
+            cmd.param7.clamp(0.0, 1.0),
         ];
-        let colors: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-        let uvs: [(f32, f32); 4] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
 
-        for i in 0..4 {
-            vertices.push(quads[i].0);
-            vertices.push(quads[i].1);
-            vertices.extend_from_slice(&colors);
-            vertices.push(uvs[i].0);
-            vertices.push(uvs[i].1);
+        match cmd.cmd_type {
+            0 => {
+                // LINE: param0=x0, param1=y0, param2=x1, param3=y1, thickness from param3
+                let x0 = cmd.param0;
+                let y0 = cmd.param1;
+                let x1 = cmd.param2;
+                let y1 = cmd.param3;
+                let thickness = (cmd.param2 - cmd.param0).abs().max(1.0);
+                let dx = x1 - x0;
+                let dy = y1 - y0;
+                let len = (dx * dx + dy * dy).sqrt().max(1.0);
+                let nx = -dy / len * thickness * 0.5;
+                let ny = dx / len * thickness * 0.5;
+                let pts = [(x0 + nx, y0 + ny), (x0 - nx, y0 - ny), (x1 - nx, y1 - ny), (x1 + nx, y1 + ny)];
+                for (px, py) in &pts {
+                    all_vertices.push(*px);
+                    all_vertices.push(*py);
+                    all_vertices.extend_from_slice(&color);
+                    all_vertices.push(0.0);
+                    all_vertices.push(0.0);
+                }
+                let base = (all_vertices.len() / 8 - 4) as u16;
+                all_indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 3, base]);
+            }
+            1 => {
+                // RECT: param0=x, param1=y, param2=w, param3=h
+                let x = cmd.param0;
+                let y = cmd.param1;
+                let w = cmd.param2;
+                let h = cmd.param3;
+                let pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+                for (px, py) in &pts {
+                    all_vertices.push(*px);
+                    all_vertices.push(*py);
+                    all_vertices.extend_from_slice(&color);
+                    all_vertices.push(0.0);
+                    all_vertices.push(0.0);
+                }
+                let base = (all_vertices.len() / 8 - 4) as u16;
+                all_indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 3, base]);
+            }
+            2 => {
+                // CIRCLE: param0=x, param1=y, param2=radius
+                let cx = cmd.param0;
+                let cy = cmd.param1;
+                let r = cmd.param2;
+                let segments: i32 = 16;
+                let base = (all_vertices.len() / 8) as u16;
+                all_vertices.push(cx);
+                all_vertices.push(cy);
+                all_vertices.extend_from_slice(&color);
+                all_vertices.push(0.5);
+                all_vertices.push(0.5);
+                for i in 0..=segments {
+                    let angle = (i as f32) / (segments as f32) * 6.2831853;
+                    let px = cx + angle.cos() * r;
+                    let py = cy + angle.sin() * r;
+                    all_vertices.push(px);
+                    all_vertices.push(py);
+                    all_vertices.extend_from_slice(&color);
+                    all_vertices.push(0.0);
+                    all_vertices.push(0.0);
+                }
+                for i in 0..segments {
+                    all_indices.push(base);
+                    all_indices.push(base + 1 + i as u16);
+                    all_indices.push(base + 1 + ((i + 1) % segments) as u16);
+                }
+            }
+            3 => {
+                // TEXTURE_RECT: param0=x, param1=y, param2=w, param3=h
+                // param4=color.r, param5=color.g, param6=color.b, param7=color.a
+                // param8=src_x, param9=src_y (src_w/src_h derived from rect size)
+                let x = cmd.param0;
+                let y = cmd.param1;
+                let w = cmd.param2;
+                let h = cmd.param3;
+                let src_x = cmd.param8;
+                let src_y = cmd.param9;
+                let src_w = if cmd.param8 != 0.0 || cmd.param9 != 0.0 { w } else { cmd.param2 };
+                let src_h = if cmd.param8 != 0.0 || cmd.param9 != 0.0 { h } else { cmd.param3 };
+                let pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+                let uvs = [
+                    (src_x / w.max(1.0), src_y / h.max(1.0)),
+                    ((src_x + src_w) / w.max(1.0), src_y / h.max(1.0)),
+                    ((src_x + src_w) / w.max(1.0), (src_y + src_h) / h.max(1.0)),
+                    (src_x / w.max(1.0), (src_y + src_h) / h.max(1.0)),
+                ];
+                for i in 0..4 {
+                    all_vertices.push(pts[i].0);
+                    all_vertices.push(pts[i].1);
+                    all_vertices.extend_from_slice(&color);
+                    all_vertices.push(uvs[i].0);
+                    all_vertices.push(uvs[i].1);
+                }
+                let base = (all_vertices.len() / 8 - 4) as u16;
+                all_indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 3, base]);
+            }
+            4 => {
+                // PRIMITIVE / POLYGON: fan triangulation from param1..param9 pairs
+                let npts = (cmd.param0 as i32).clamp(3, 8);
+                let base = (all_vertices.len() / 8) as u16;
+                for i in 0..npts {
+                    let px = match i {
+                        0 => cmd.param1,
+                        1 => cmd.param2,
+                        2 => cmd.param3,
+                        3 => cmd.param4,
+                        4 => cmd.param5,
+                        5 => cmd.param6,
+                        6 => cmd.param7,
+                        _ => cmd.param8,
+                    };
+                    let py = match i {
+                        0 => cmd.param2,
+                        1 => cmd.param3,
+                        2 => cmd.param4,
+                        3 => cmd.param5,
+                        4 => cmd.param6,
+                        5 => cmd.param7,
+                        6 => cmd.param8,
+                        _ => cmd.param9,
+                    };
+                    all_vertices.push(px);
+                    all_vertices.push(py);
+                    all_vertices.extend_from_slice(&color);
+                    all_vertices.push(0.0);
+                    all_vertices.push(0.0);
+                }
+                for i in 1..(npts - 1) {
+                    all_indices.push(base);
+                    all_indices.push(base + i as u16);
+                    all_indices.push(base + (i + 1) as u16);
+                }
+            }
+            _ => {
+                // Unknown: full-screen quad
+                let pts = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+                for (px, py) in &pts {
+                    all_vertices.push(*px);
+                    all_vertices.push(*py);
+                    all_vertices.extend_from_slice(&color);
+                    all_vertices.push(0.0);
+                    all_vertices.push(0.0);
+                }
+                let base = (all_vertices.len() / 8 - 4) as u16;
+                all_indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 3, base]);
+            }
         }
+        draw_infos.push((0, 0)); // placeholder; we use index buffer directly below
     }
 
+    // Create vertex buffer.
     let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("draw_list_vertex_buffer"),
-        size: (vertices.len() * std::mem::size_of::<f32>()) as wgpu::BufferAddress,
+        size: (all_vertices.len() * std::mem::size_of::<f32>()) as wgpu::BufferAddress,
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
     queue.write_buffer(
         &vertex_buffer,
         0,
-        unsafe { std::slice::from_raw_parts(vertices.as_ptr() as *const u8, vertices.len() * 4) },
+        unsafe { std::slice::from_raw_parts(all_vertices.as_ptr() as *const u8, all_vertices.len() * 4) },
     );
 
-    let pipeline_handle = match get_or_create_pipeline(
-        &device,
-        default_shader_handle,
-        surface_format,
-    ) {
-        Some(h) => h,
-        None => return -5,
-    };
+    // Create index buffer.
+    let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("draw_list_index_buffer"),
+        size: (all_indices.len() * std::mem::size_of::<u16>()) as wgpu::BufferAddress,
+        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(
+        &index_buffer,
+        0,
+        unsafe { std::slice::from_raw_parts(all_indices.as_ptr() as *const u8, all_indices.len() * 2) },
+    );
 
-    let pipeline = match render_pipelines().lock() {
-        Ok(p) => match p.get(&pipeline_handle) {
-            Some(pl) => pl.clone(),
-            None => return -6,
-        },
-        Err(_) => return -1,
-    };
-
-    render_pass.set_pipeline(&pipeline);
+    // Set vertex and index buffers (shared across all commands).
     render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-    render_pass.draw(0..vertex_count as u32, 0..1);
+    render_pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+
+    // Group draw calls by pipeline handle for efficient state changes.
+    // Walk commands, look up each pipeline, set it, and draw.
+    let mut vertex_offset: u32 = 0;
+    let mut index_offset: u32 = 0;
+    let mut current_pipeline: Option<u64> = None;
+    let mut current_pipeline_obj: Option<wgpu::RenderPipeline> = None;
+
+    for cmd in &cmds {
+        let cmd_pipeline = cmd.pipeline_handle;
+
+        // Set pipeline if changed.
+        if current_pipeline != Some(cmd_pipeline) {
+            current_pipeline = Some(cmd_pipeline);
+            current_pipeline_obj = if cmd_pipeline != 0 {
+                match render_pipelines().lock() {
+                    Ok(p) => p.get(&cmd_pipeline).cloned(),
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
+            if let Some(ref pl) = current_pipeline_obj {
+                render_pass.set_pipeline(pl);
+            }
+        }
+
+        if current_pipeline_obj.is_none() {
+            // No valid pipeline; skip this command but still advance offsets.
+            let (vcount, icount) = match cmd.cmd_type {
+                0 | 1 | 3 => (4, 6),
+                2 => (18, 48),
+                4 => {
+                    let npts = (cmd.param0 as i32).clamp(3, 8);
+                    (npts as u32, (npts - 2) * 3)
+                }
+                _ => (4, 6),
+            };
+            vertex_offset += vcount;
+            index_offset += icount as u32;
+            continue;
+        }
+
+        // Count vertices/indices for this command type.
+        let (vcount, icount) = match cmd.cmd_type {
+            0 | 1 | 3 => (4, 6), // line, rect, texture_rect
+            2 => (18, 48),       // circle: 1 center + 17 edge = 18 verts, 16*3=48 indices
+            4 => {
+                let npts = (cmd.param0 as i32).clamp(3, 8);
+                (npts as u32, (npts - 2) * 3)
+            }
+            _ => (4, 6),
+        };
+
+        render_pass.draw_indexed(
+            index_offset..index_offset + icount as u32,
+            vertex_offset as i32,
+            0..1,
+        );
+        vertex_offset += vcount;
+        index_offset += icount as u32;
+    }
 
     drop(render_pass);
     queue.submit(std::iter::once(encoder.finish()));
@@ -2102,6 +2390,18 @@ mod render_graph_tests {
                 vertex_offset: 0,
                 first_instance: 0,
                 sort_key: *key,
+                cmd_type: 0,
+                param0: 0.0,
+                param1: 0.0,
+                param2: 0.0,
+                param3: 0.0,
+                param4: 0.0,
+                param5: 0.0,
+                param6: 0.0,
+                param7: 0.0,
+                param8: 0.0,
+                param9: 0.0,
+                texture_handle: 0,
             };
             assert_eq!(unsafe { gfx_draw_list_append(h, &cmd) }, i as i32);
         }

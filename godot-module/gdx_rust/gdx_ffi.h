@@ -51,6 +51,20 @@ typedef struct DrawCmd {
   int32_t vertex_offset;
   uint32_t first_instance;
   uint64_t sort_key;
+
+  // Inline 2D geometry parameters (interpreted based on cmd_type).
+  uint32_t cmd_type;  // 0=line, 1=rect, 2=circle, 3=texture_rect, 4=primitive, 5=polygon
+  float param0;       // x1 / rect_x / from_x / pos_x
+  float param1;       // y1 / rect_y / from_y / pos_y
+  float param2;       // x2 / rect_w / to_x / radius
+  float param3;       // y2 / rect_h / to_y / thickness
+  float param4;       // color.r / tile / uvs.x
+  float param5;       // color.g / transpose / uvs.y
+  float param6;       // color.b / src_rect.x
+  float param7;       // color.a / src_rect.y
+  float param8;       // src_rect.w / uvs.z
+  float param9;       // src_rect.h / uvs.w
+  uint64_t texture_handle;
 } DrawCmd;
 
 /**
@@ -745,6 +759,19 @@ int32_t gfx_draw_list_sort(uint64_t handle);
  * `draw_list_handle` and `surface_handle` must be valid.
  */
 int32_t gfx_draw_list_execute(uint64_t draw_list_handle, uint64_t surface_handle);
+
+/**
+ * Create a render pipeline from separate vertex and fragment shader modules.
+ *
+ * # Safety
+ * `gpu_handle`, `vertex_shader_handle`, and `fragment_shader_handle` must be valid.
+ */
+uint64_t gfx_pipeline_create_from_stages(
+    uint64_t gpu_handle,
+    uint64_t vertex_shader_handle,
+    uint64_t fragment_shader_handle,
+    uint32_t surface_format
+);
 
 /**
  * GPU backend preference.

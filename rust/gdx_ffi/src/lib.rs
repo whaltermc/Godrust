@@ -887,6 +887,27 @@ pub unsafe extern "C" fn gfx_draw_list_execute(
     unsafe { gdx_gpu::gfx_draw_list_execute(draw_list_handle, surface_handle) }
 }
 
+/// Create a render pipeline from separate vertex and fragment shader modules.
+///
+/// # Safety
+/// `gpu_handle`, `vertex_shader_handle`, and `fragment_shader_handle` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_pipeline_create_from_stages(
+    gpu_handle: u64,
+    vertex_shader_handle: u64,
+    fragment_shader_handle: u64,
+    surface_format: u32,
+) -> u64 {
+    unsafe {
+        gdx_gpu::gfx_pipeline_create_from_stages(
+            gpu_handle,
+            vertex_shader_handle,
+            fragment_shader_handle,
+            surface_format,
+        )
+    }
+}
+
 /// Set backend priority order for GPU context creation.
 ///
 /// # Safety
