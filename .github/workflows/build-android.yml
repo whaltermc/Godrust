@@ -121,10 +121,21 @@ jobs:
           cd godot/platform/android/java
           ./gradlew generateGodotTemplates --no-daemon --build-cache --stacktrace
 
-      - name: Package TPZ bundle
+      - name: Package TPZ bundle and suffix AAR with ABI
         run: |
           chmod +x scripts/package-tpz.sh
           ARCH="${{ matrix.arch }}" TARGET="${{ matrix.target }}" ./scripts/package-tpz.sh
+          # Both matrix jobs emit identically-named AARs; suffix them with the
+          # ABI so the release upload does not overwrite one with the other.
+          case "${{ matrix.arch }}" in
+            arm64) ABI="arm64-v8a" ;;
+            x86_64) ABI="x86_64" ;;
+          esac
+          cd godot/bin
+          for f in godot-rust-lib.*.aar; do
+            [ -e "$f" ] || continue
+            mv "$f" "${f%.aar}.${ABI}.aar"
+          done
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
