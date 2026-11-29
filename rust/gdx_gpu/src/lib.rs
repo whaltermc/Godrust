@@ -2528,8 +2528,28 @@ pub unsafe fn gfx_draw_list_execute(
                 let npts = (cmd.param0 as i32).clamp(3, 8);
                 (npts as u32, (npts - 2) * 3)
             }
+            100 => {
+                // 3D mesh instance: vertex/index count from buffers
+                (0, cmd.index_count as i32)
+            }
             _ => (4, 6),
         };
+
+        // For 3D mesh instances, use the command's vertex/index buffers directly.
+        // For inline geometry commands, use the shared buffers (already bound above).
+        if cmd.cmd_type == 100 {
+            let buffers_guard = match buffers().lock() {
+                Ok(b) => b,
+                Err(_) => continue,
+            };
+            if let Some(vb) = buffers_guard.get(&cmd.vertex_buffer) {
+                render_pass.set_vertex_buffer(0, vb.slice(..));
+            }
+            if let Some(ib) = buffers_guard.get(&cmd.index_buffer) {
+                render_pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint16);
+            }
+            drop(buffers_guard);
+        }
 
         render_pass.draw_indexed(
             index_offset..index_offset + icount as u32,

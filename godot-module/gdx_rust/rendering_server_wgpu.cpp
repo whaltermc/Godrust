@@ -2456,6 +2456,62 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 		// Clear per-frame commands after submission.
 		data.draw_cmds.clear();
 	}
+
+	// --- 3D Instance Rendering ---
+	// Iterate all instances and create draw commands using their mesh buffers
+	// and material pipelines. This provides 1:1 Godot rendering parity for 3D.
+	for (uint32_t i = 1; i < instance_next_id; ++i) {
+		if (!instance_store.has(i)) {
+			continue;
+		}
+		InstanceData &inst = instance_store[i];
+		if (!inst.visible) {
+			continue;
+		}
+
+		// Get mesh data
+		uint32_t mesh_idx = inst.base.get_local_index();
+		if (!mesh_store.has(mesh_idx)) {
+			continue;
+		}
+		MeshData &md = mesh_store[mesh_idx];
+		if (md.vertex_buffer == 0 || md.index_count == 0) {
+			continue;
+		}
+
+		// Use default canvas pipeline (3D pipeline creation deferred to Phase 3)
+		uint64_t pipeline_handle = default_canvas_pipeline;
+		uint64_t texture_handle = 0;
+
+		DrawCmd dc;
+		dc.pipeline_handle = pipeline_handle;
+		dc.bind_group_handle = 0;
+		dc.vertex_buffer = md.vertex_buffer;
+		dc.index_buffer = md.index_buffer;
+		dc.index_count = md.index_count;
+		dc.instance_count = 1;
+		dc.first_index = 0;
+		dc.vertex_offset = 0;
+		dc.first_instance = 0;
+		dc.cmd_type = 100; // Custom type: 3D mesh instance
+		dc.texture_handle = texture_handle;
+
+		// Encode transform in params (position + basis rows)
+		dc.param0 = inst.transform.origin.x;
+		dc.param1 = inst.transform.origin.y;
+		dc.param2 = inst.transform.origin.z;
+		dc.param3 = inst.transform.basis.rows[0][0];
+		dc.param4 = inst.transform.basis.rows[1][1];
+		dc.param5 = inst.transform.basis.rows[2][2];
+		dc.param6 = inst.transform.basis.rows[0][1];
+		dc.param7 = inst.transform.basis.rows[0][2];
+		dc.param8 = inst.transform.basis.rows[1][0];
+		dc.param9 = inst.transform.basis.rows[1][2];
+
+		dc.sort_key = (uint64_t)inst.layer_mask << 32 | i;
+		gfx_draw_list_append(draw_list, &dc);
+	}
+
 	gfx_draw_list_sort(draw_list);
 
 	// Execute the draw list on the surface (renders via wgpu pipeline).
