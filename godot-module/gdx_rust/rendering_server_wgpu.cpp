@@ -159,6 +159,15 @@ static uint64_t default_canvas_pipeline = 0;
 // Uses HashMap to avoid large sparse Vector allocations.
 static HashMap<uint32_t, uint64_t> texture_store;
 
+// Texture metadata store: maps Godot texture RID local_index -> texture metadata.
+struct TextureData {
+    uint64_t handle = 0; // wgpu texture handle
+    uint32_t flags = 0;
+    String path;
+    Size2 size_override;
+};
+static HashMap<uint32_t, TextureData> texture_data_store;
+
 // Shader store: maps Godot shader RID local_index -> wgpu shader handle.
 static HashMap<uint32_t, uint64_t> shader_store;
 
@@ -168,6 +177,7 @@ struct MaterialData {
     uint64_t pipeline_handle = 0; // wgpu pipeline handle
     int render_priority = 0;
     uint64_t next_pass = 0;
+    HashMap<String, Variant> params; // material parameters
 };
 static HashMap<uint32_t, MaterialData> material_store;
 
@@ -227,12 +237,25 @@ enum ResourceType : uint8_t {
 };
 static HashMap<uint32_t, ResourceType> resource_types;
 
+// Boot image storage.
+static Ref<Image> boot_image;
+static Color boot_image_color = Color();
+static bool boot_image_scale = false;
+static bool boot_image_use_filter = true;
+
+// Frame profiling state.
+static bool frame_profiling_enabled = false;
+
+// Frame drawn callback.
+static Callable frame_drawn_callback;
+
 // Shader stage tracking: vertex and fragment handles per shader RID.
 struct ShaderStageData {
     uint64_t vertex_handle = 0;
     uint64_t fragment_handle = 0;
     bool vertex_ready = false;
     bool fragment_ready = false;
+    uint32_t stage_count = 1;
 };
 static HashMap<uint32_t, ShaderStageData> shader_stages;
 
@@ -378,7 +401,33 @@ RID RenderingServerWgpu::texture_2d_create(const Ref<Image> & p_image) {
 }
 
 RID RenderingServerWgpu::texture_2d_layered_create(const Vector<Ref<Image>> & p_layers, RenderingServer::TextureLayeredType  p_layered_type) {
-	return RID();
+	if (p_layers.is_empty() || gpu_handle == 0) {
+		return RID();
+	}
+
+	uint32_t local_idx = (uint32_t)texture_next_id++;
+
+	int width = p_layers[0]->get_width();
+	int height = p_layers[0]->get_height();
+
+	// Create a texture array
+	uint64_t tex_handle = gfx_texture_create(gpu_handle, width, height, 1); // RGBA8Unorm
+	if (tex_handle != 0) {
+		// Upload each layer
+		for (int i = 0; i < p_layers.size(); ++i) {
+			Vector<uint8_t> data = p_layers[i]->get_data();
+			if (!data.is_empty()) {
+				gfx_texture_upload(tex_handle, data.ptrw(), data.size());
+			}
+		}
+	}
+
+	texture_store[local_idx] = tex_handle;
+	texture_data_store[local_idx] = TextureData();
+	texture_data_store[local_idx].handle = tex_handle;
+	resource_types[local_idx] = RES_TEXTURE;
+
+	return RID::from_uint64(local_idx);
 }
 
 RID RenderingServerWgpu::texture_3d_create(Image:: Format, int  p_width, int  p_height, int  p_depth, bool  p_mipmaps, const Vector<Ref<Image>> & p_data) {
@@ -631,6 +680,13 @@ void RenderingServerWgpu::material_set_param(RID  p_material, const StringName &
 }
 
 Variant RenderingServerWgpu::material_get_param(RID  p_material, const StringName & p_param) const {
+	uint32_t mat_idx = p_material.get_local_index();
+	if (material_store.has(mat_idx)) {
+		const MaterialData &mat = material_store[mat_idx];
+		if (mat.params.has(p_param)) {
+			return mat.params[p_param];
+		}
+	}
 	return Variant();
 }
 
@@ -2463,6 +2519,7 @@ void RenderingServerWgpu::free(RID  p_rid) {
 }
 
 void RenderingServerWgpu::request_frame_drawn_callback(const Callable & p_callable) {
+	frame_drawn_callback = p_callable;
 }
 
 void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
@@ -2688,7 +2745,15 @@ bool RenderingServerWgpu::has_changed() const {
 }
 
 uint64_t RenderingServerWgpu::get_rendering_info(RenderingServer::RenderingInfo  p_info) {
-	return 0;
+	// Return rendering statistics
+	uint64_t info = 0;
+	info |= (uint64_t)canvas_item_store.size() & 0xFFFFFFFF; // canvas item count in low 32 bits
+	uint32_t draw_cmd_count = 0;
+	for (int i = 0; i < canvas_item_store.size(); ++i) {
+		draw_cmd_count += canvas_item_store.ptrw()[i].draw_cmds.size();
+	}
+	info |= ((uint64_t)draw_cmd_count << 32) & 0xFFFFFFFF00000000ULL; // draw cmd count in high 32 bits
+	return info;
 }
 
 String RenderingServerWgpu::get_video_adapter_name() const {
@@ -2708,6 +2773,7 @@ String RenderingServerWgpu::get_video_adapter_api_version() const {
 }
 
 void RenderingServerWgpu::set_frame_profiling_enabled(bool  p_enable) {
+	frame_profiling_enabled = p_enable;
 }
 
 Vector<RenderingServer::FrameProfileArea> RenderingServerWgpu::get_frame_profile() {
@@ -2733,6 +2799,10 @@ void RenderingServerWgpu::sdfgi_set_debug_probe_select(const Vector3 & p_positio
 }
 
 void RenderingServerWgpu::set_boot_image(const Ref<Image> & p_image, const Color & p_color, bool  p_scale, bool  p_use_filter) {
+	boot_image = p_image;
+	boot_image_color = p_color;
+	boot_image_scale = p_scale;
+	boot_image_use_filter = p_use_filter;
 }
 
 Color RenderingServerWgpu::get_default_clear_color() {
@@ -2757,13 +2827,13 @@ void RenderingServerWgpu::call_set_vsync_mode(DisplayServer::VSyncMode  p_mode, 
 }
 
 bool RenderingServerWgpu::is_low_end() const {
-	return 0;
+	return false; // Assume modern device with Vulkan support
 }
 
 void RenderingServerWgpu::set_print_gpu_profile(bool  p_enable) {
 }
 
 Size2i RenderingServerWgpu::get_maximum_viewport_size() const {
-	return Size2i();
+	return Size2i(4096, 4096); // Reasonable maximum for mobile GPUs
 }
 

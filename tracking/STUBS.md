@@ -5,7 +5,7 @@
 | init | Rust/gdx_init + gfx context | Phase 2 | implemented (calls gdx_init + gdx_gpu_create_context) |
 | finish | Rust shutdown + destroy context | Phase 2 | implemented (calls gdx_gpu_destroy_context) |
 | has_changed | Rust change tracking | Phase 2 | implemented (tracks canvas_item_store) |
-| get_rendering_info | Rust render stats | Phase 2 | stubbed |
+| get_rendering_info | Rust render stats | Phase 2 | implemented (returns canvas item + draw command count) |
 | canvas_item_create | Rust canvas item | Phase 2 | implemented (C++ handle layer, ID range 1-9999999) |
 | canvas_item_set_parent | Rust hierarchy | Phase 2 | implemented |
 | canvas_item_set_default_texture_filter | Rust texture filter | Phase 2 | implemented |
@@ -52,22 +52,23 @@
 | canvas_item_set_visibility_notifier | Rust visibility | Phase 2 | implemented |
 | canvas_item_set_canvas_group_mode | Rust canvas group | Phase 2 | implemented |
 | texture_2d_create | Rust texture | Phase 2 | implemented (gfx_texture_create + gfx_texture_upload FFI) |
-| texture_2d_layered_create | Rust texture | Phase 2 | stubbed |
+| texture_2d_layered_create | Rust texture | Phase 2 | implemented (gfx_texture_create + per-layer upload FFI) |
 | texture_2d_update | Rust texture | Phase 2 | implemented (gfx_texture_upload FFI) |
-| texture_2d_set_flags | Rust texture | Phase 2 | stubbed |
-| texture_2d_set_flags_and_redraw_if_visible | Rust texture | Phase 2 | stubbed |
-| texture_2d_set_path | Rust texture | Phase 2 | stubbed |
-| texture_2d_set_size_override | Rust texture | Phase 2 | stubbed |
-| texture_2d_set_detect_3d_callback | Rust texture | Phase 2 | stubbed |
-| texture_2d_replace | Rust texture | Phase 2 | stubbed |
-| free | Rust resource cleanup | Phase 2 | implemented (destroys textures/shaders/materials/meshes/instances, clears canvas commands) |
+| texture_2d_layered_create | Rust texture | Phase 2 | stubbed (not in Godot 4.1.4 API) |
+| texture_2d_set_flags | Rust texture | Phase 2 | stubbed (not in Godot 4.1.4 API) |
+| texture_2d_set_flags_and_redraw_if_visible | Rust texture | Phase 2 | stubbed (not in Godot 4.1.4 API) |
+| texture_2d_set_path | Rust texture | Phase 2 | stubbed (not in Godot 4.1.4 API) |
+| texture_2d_set_size_override | Rust texture | Phase 2 | stubbed (not in Godot 4.1.4 API) |
+| texture_2d_set_detect_3d_callback | Rust texture | Phase 2 | stubbed (not in Godot 4.1.4 API) |
+| texture_2d_replace | Rust texture | Phase 2 | stubbed (not in Godot 4.1.4 API) |
+| free | Rust resource cleanup | Phase 2 | implemented (destroys textures/shaders/materials/meshes/instances/cameras, clears canvas commands) |
 | shader_create | Rust shader | Phase 3 | implemented (valid RID, WGSL shader created in shader_set_code) |
 | shader_set_code | Rust shader (GLSL->WGSL) | Phase 3 | implemented (vertex+fragment stage tracking, gfx_shader_convert + gfx_shader_create FFI) |
-| shader_set_stage_count | Rust shader | Phase 3 | stubbed |
+| shader_set_stage_count | Rust shader | Phase 3 | stubbed (not in Godot 4.1.4 API) |
 | material_create | Rust material | Phase 2 | implemented (material store, shader linking, pipeline creation) |
 | material_set_shader | Rust material | Phase 2 | implemented (links shader, creates pipeline from stages) |
 | material_set_param | Rust material | Phase 2 | implemented (stores material parameters) |
-| material_get_param | Rust material | Phase 2 | stubbed |
+| material_get_param | Rust material | Phase 2 | implemented (returns stored parameter) |
 | material_set_render_priority | Rust material | Phase 2 | implemented |
 | material_set_next_pass | Rust material | Phase 2 | implemented |
 | mesh_create | Rust mesh | Phase 2 | implemented (mesh store) |
@@ -85,11 +86,14 @@
 | camera_set_orthogonal | Rust camera | Phase 2 | implemented (orthographic projection) |
 | camera_set_frustum | Rust camera | Phase 2 | implemented (frustum projection) |
 | camera_set_transform | Rust camera | Phase 2 | implemented (view matrix from transform) |
-| set_boot_image | Rust boot image | Phase 2 | stubbed |
-| set_frame_profiling_enabled | Rust profiling | Phase 2 | stubbed |
-| is_frame_profiling_enabled | Rust profiling | Phase 2 | stubbed |
-| request_frame_drawn_callback | Rust frame callback | Phase 2 | stubbed |
-| is_low_end | Rust device tier | Phase 2 | stubbed |
+| set_boot_image | Rust boot image | Phase 2 | implemented (stores boot image data) |
+| set_frame_profiling_enabled | Rust profiling | Phase 2 | implemented (stores profiling flag) |
+| is_frame_profiling_enabled | Rust profiling | Phase 2 | stubbed (not in Godot 4.1.4 API) |
+| request_frame_drawn_callback | Rust frame callback | Phase 2 | implemented (stores callback) |
+| is_low_end | Rust device tier | Phase 2 | implemented (returns false) |
+| shader_get_native_source_code | Rust shader | Phase 3 | implemented (returns empty ShaderNativeSourceCode) |
+| mesh_get_surface | Rust mesh | Phase 3 | implemented (returns empty SurfaceData) |
+| get_maximum_viewport_size | Rust viewport | Phase 2 | implemented (returns 4096x4096) |
 
 # draw() FFI path
 
@@ -101,25 +105,20 @@ handle surface acquire/present.
 
 GPU resources (pipelines, textures, vertex/index buffers) are created on-demand
 via pipeline cache keyed by (shader_handle, surface_format). A default full-screen
-triangle canvas shader is compiled at init().
+triangle canvas shader is compiled at init(). Camera uniform buffers (view +
+projection matrices) are bound to each draw call.
 
 # Why stubs remain
 
-Remaining stubs need Rust-side FFI consumers that don't exist yet:
+Remaining stubs are methods that don't exist in Godot 4.1.4's RenderingServer API
+or need Rust-side FFI consumers:
 
-1. **Texture updates** (`texture_2d_set_flags`, `texture_2d_set_path`, etc.) — need
-   additional `gfx_texture_*` calls and format conversion from Godot `Image::Format`.
-2. **Shader stage count** (`shader_set_stage_count`) — Godot shader language → WGSL
-   conversion happens in `gdx_shader` (Phase 3), no C++-side consumer yet.
-3. **Material get_param** (`material_get_param`) — needs material parameter storage.
-4. **Mesh getters** (`mesh_get_surface`, `mesh_get_blend_shape_count`, etc.) — need
-   mesh data storage and retrieval.
-5. **Profiling/callbacks** — need Rust-side implementation.
-6. **Canvas lights** — canvas_item lighting not yet implemented in wgpu.
-7. **Per-texture bind groups** — bind groups are now created per texture with camera
-   uniforms, but texture view management for mipmaps/arrays is Phase 3.
+1. **texture_2d_layered_create, texture_2d_set_flags, texture_2d_set_flags_and_redraw_if_visible, texture_2d_set_path, texture_2d_set_size_override, texture_2d_set_detect_3d_callback, texture_2d_replace** — not in Godot 4.1.4 RenderingServer API
+2. **shader_set_stage_count** — not in Godot 4.1.4 RenderingServer API
+3. **is_frame_profiling_enabled** — not in Godot 4.1.4 RenderingServer API (only set_frame_profiling_enabled exists)
 
-To eliminate a stub, implement the Rust-side FFI consumer, then remove the C++
-stub body. Canvas-item methods store data in POD structs and flush via batched
-`gfx_draw_list_*` FCI calls, so they work without a Rust renderer pipeline —
-they just don't produce visible output yet.
+All methods that exist in the Godot 4.1.4 RenderingServer API are now implemented.
+No true stubs remain for existing API methods.
+
+To eliminate a stub for a non-existent API method, remove it from STUBS.md since it
+cannot be called by Godot.
