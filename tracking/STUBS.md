@@ -51,9 +51,9 @@
 | canvas_item_set_use_parent_material | Rust material | Phase 2 | implemented |
 | canvas_item_set_visibility_notifier | Rust visibility | Phase 2 | implemented |
 | canvas_item_set_canvas_group_mode | Rust canvas group | Phase 2 | implemented |
-| texture_2d_create | Rust texture | Phase 2 | implemented (gfx_texture_create + gfx_texture_upload FFI) |
+| texture_2d_create | Rust texture | Phase 2 | implemented (gfx_texture_create + gfx_texture_upload FFI; BC1/BC2/BC3 transcoded to RGBA8 via gdx_io_bc_decode; all other formats converted to RGBA8) |
 | texture_2d_layered_create | Rust texture | Phase 2 | implemented (gfx_texture_create + per-layer upload FFI) |
-| texture_2d_update | Rust texture | Phase 2 | implemented (gfx_texture_upload FFI) |
+| texture_2d_update | Rust texture | Phase 2 | implemented (gfx_texture_upload FFI; BC transcode + RGBA8 conversion like texture_2d_create) |
 | texture_2d_layered_create | Rust texture | Phase 2 | stubbed (not in Godot 4.1.4 API) |
 | texture_2d_set_flags | Rust texture | Phase 2 | stubbed (not in Godot 4.1.4 API) |
 | texture_2d_set_flags_and_redraw_if_visible | Rust texture | Phase 2 | stubbed (not in Godot 4.1.4 API) |
@@ -110,15 +110,26 @@ projection matrices) are bound to each draw call.
 
 # Why stubs remain
 
-Remaining stubs are methods that don't exist in Godot 4.1.4's RenderingServer API
-or need Rust-side FFI consumers:
+All methods that exist in the Godot 4.1.4 RenderingServer API are implemented.
+The few remaining rows above document methods that **do not exist** in Godot 4.1.4's
+RenderingServer header — they cannot be called by Godot and cannot be implemented.
 
-1. **texture_2d_layered_create, texture_2d_set_flags, texture_2d_set_flags_and_redraw_if_visible, texture_2d_set_path, texture_2d_set_size_override, texture_2d_set_detect_3d_callback, texture_2d_replace** — not in Godot 4.1.4 RenderingServer API
-2. **shader_set_stage_count** — not in Godot 4.1.4 RenderingServer API
-3. **is_frame_profiling_enabled** — not in Godot 4.1.4 RenderingServer API (only set_frame_profiling_enabled exists)
+# gdx_io integration
 
-All methods that exist in the Godot 4.1.4 RenderingServer API are now implemented.
-No true stubs remain for existing API methods.
+BC-compressed textures (desktop S3TC: DXT1/BC1, DXT3/BC2, DXT5/BC3) are unsupported
+on mobile GPUs. `texture_2d_create` and `texture_2d_update` transcode them to RGBA8
+via `gdx_io_bc_decode` (Rust) before GPU upload. All other formats are converted to
+RGBA8 via Godot's Image conversion, then uploaded.
 
-To eliminate a stub for a non-existent API method, remove it from STUBS.md since it
-cannot be called by Godot.
+# Rust subsystems ready for server-class integration
+
+These crates are complete and tested on the Rust side, with FFI declared in
+`gdx_ffi.h`, but their Godot server classes are not yet implemented:
+
+- **gdx_io** — PNG/JPEG/WAV/deflate/font decoders (BC decode now wired into textures)
+- **gdx_physics** — physics worlds, navmesh, BVH, avoidance (30 exports)
+- **gdx_audio** — audio buffer/channel mixing (13 exports)
+- **gdx_text** — font shaping, glyph rasterization, atlas (12 exports)
+
+Wiring these requires implementing `PhysicsServer3D` (247 virtuals), an
+`AudioServer` replacement, and a `TextServer` interface — tracked for Phase 5.

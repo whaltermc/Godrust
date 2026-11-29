@@ -388,13 +388,65 @@ RID RenderingServerWgpu::texture_2d_create(const Ref<Image> & p_image) {
 	int width = p_image->get_width();
 	int height = p_image->get_height();
 	Vector<uint8_t> data = p_image->get_data();
+	Image::Format format = p_image->get_format();
 
-	uint64_t tex_handle = gfx_texture_create(gpu_handle, width, height, 1); // RGBA8Unorm
-	if (tex_handle != 0 && !data.is_empty()) {
-		gfx_texture_upload(tex_handle, data.ptrw(), data.size());
+	uint64_t tex_handle = 0;
+
+	// BC-compressed formats (desktop S3TC) are unsupported on mobile GPUs.
+	// Transcode to RGBA8 in Rust via gdx_io_bc_decode before upload.
+	if (format == Image::FORMAT_DXT1 || format == Image::FORMAT_DXT3 || format == Image::FORMAT_DXT5) {
+		uint32_t bc_format = 0;
+		if (format == Image::FORMAT_DXT1) {
+			bc_format = 1; // BC1
+		} else if (format == Image::FORMAT_DXT3) {
+			bc_format = 2; // BC2
+		} else {
+			bc_format = 3; // BC3
+		}
+
+		uint8_t *out_data = nullptr;
+		uintptr_t out_len = 0;
+		uint32_t out_w = 0, out_h = 0;
+		int rc = gdx_io_bc_decode(
+			reinterpret_cast<const uint8_t *>(data.ptr()),
+			(uintptr_t)data.size(),
+			(uint32_t)width,
+			(uint32_t)height,
+			bc_format,
+			&out_data,
+			&out_len,
+			&out_w,
+			&out_h);
+		if (rc == 0 && out_data != nullptr) {
+			tex_handle = gfx_texture_create(gpu_handle, out_w, out_h, 1); // RGBA8Unorm
+			if (tex_handle != 0) {
+				gfx_texture_upload(tex_handle, out_data, out_len);
+			}
+			gdx_io_buffer_free(out_data, out_len);
+		} else {
+			print_line("RenderingServerWgpu: BC transcode failed, creating blank texture.");
+		}
+	} else if (format == Image::FORMAT_RGBA8 || format == Image::FORMAT_RGB8) {
+		// Directly uploadable formats
+		tex_handle = gfx_texture_create(gpu_handle, width, height, 1); // RGBA8Unorm
+		if (tex_handle != 0 && !data.is_empty()) {
+			gfx_texture_upload(tex_handle, data.ptrw(), data.size());
+		}
+	} else {
+		// Other formats (ETC2, ASTC, float, etc.): convert to RGBA8 via Godot's
+		// Image conversion, then upload.
+		Ref<Image> converted = p_image->duplicate();
+		converted->convert(Image::FORMAT_RGBA8);
+		Vector<uint8_t> conv_data = converted->get_data();
+		tex_handle = gfx_texture_create(gpu_handle, width, height, 1); // RGBA8Unorm
+		if (tex_handle != 0 && !conv_data.is_empty()) {
+			gfx_texture_upload(tex_handle, conv_data.ptrw(), conv_data.size());
+		}
 	}
 
 	texture_store[local_idx] = tex_handle;
+	texture_data_store[local_idx] = TextureData();
+	texture_data_store[local_idx].handle = tex_handle;
 	resource_types[local_idx] = RES_TEXTURE;
 
 	return RID::from_uint64(local_idx);
@@ -453,12 +505,49 @@ void RenderingServerWgpu::texture_2d_update(RID  p_texture, const Ref<Image> & p
 		return;
 	}
 
-	int width = p_image->get_width();
-	int height = p_image->get_height();
 	Vector<uint8_t> data = p_image->get_data();
+	Image::Format format = p_image->get_format();
 
-	if (!data.is_empty()) {
-		gfx_texture_upload(tex_handle, data.ptrw(), data.size());
+	// BC-compressed updates: transcode to RGBA8 via Rust before upload.
+	if (format == Image::FORMAT_DXT1 || format == Image::FORMAT_DXT3 || format == Image::FORMAT_DXT5) {
+		uint32_t bc_format = 0;
+		if (format == Image::FORMAT_DXT1) {
+			bc_format = 1;
+		} else if (format == Image::FORMAT_DXT3) {
+			bc_format = 2;
+		} else {
+			bc_format = 3;
+		}
+
+		uint8_t *out_data = nullptr;
+		uintptr_t out_len = 0;
+		uint32_t out_w = 0, out_h = 0;
+		int rc = gdx_io_bc_decode(
+			reinterpret_cast<const uint8_t *>(data.ptr()),
+			(uintptr_t)data.size(),
+			(uint32_t)p_image->get_width(),
+			(uint32_t)p_image->get_height(),
+			bc_format,
+			&out_data,
+			&out_len,
+			&out_w,
+			&out_h);
+		if (rc == 0 && out_data != nullptr) {
+			gfx_texture_upload(tex_handle, out_data, out_len);
+			gdx_io_buffer_free(out_data, out_len);
+		}
+	} else if (format == Image::FORMAT_RGBA8 || format == Image::FORMAT_RGB8) {
+		if (!data.is_empty()) {
+			gfx_texture_upload(tex_handle, data.ptrw(), data.size());
+		}
+	} else {
+		// Other formats: convert to RGBA8, then upload.
+		Ref<Image> converted = p_image->duplicate();
+		converted->convert(Image::FORMAT_RGBA8);
+		Vector<uint8_t> conv_data = converted->get_data();
+		if (!conv_data.is_empty()) {
+			gfx_texture_upload(tex_handle, conv_data.ptrw(), conv_data.size());
+		}
 	}
 }
 
