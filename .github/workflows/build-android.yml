@@ -18,11 +18,12 @@ jobs:
       matrix:
         arch: [arm64, x86_64]
         target: [template_release]
-    env:
-      SCONS_CACHE: ~/.scons-cache
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set SCons cache path
+        run: echo "SCONS_CACHE=$HOME/.scons-cache" >> "$GITHUB_ENV"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
