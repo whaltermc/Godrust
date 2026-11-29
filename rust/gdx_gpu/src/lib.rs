@@ -659,6 +659,109 @@ pub unsafe fn gfx_texture_destroy(handle: u64) {
 }
 
 // ---------------------------------------------------------------------------
+// Buffer storage (vertex/index/uniform buffers)
+// ---------------------------------------------------------------------------
+
+type BufferMap = HashMap<u64, wgpu::Buffer>;
+
+static BUFFERS: OnceLock<Mutex<BufferMap>> = OnceLock::new();
+
+fn buffers() -> &'static Mutex<HashMap<u64, wgpu::Buffer>> {
+    BUFFERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_BUFFER_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_buffer_handle() -> u64 {
+    NEXT_BUFFER_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create a GPU buffer.
+///
+/// # Safety
+/// `gpu_handle` must have been returned by `gdx_gpu_create_context`.
+pub unsafe fn gfx_buffer_create(
+    gpu_handle: u64,
+    size: u64,
+    usage: u32,
+) -> u64 {
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    let ctx = match contexts.get(&gpu_handle) {
+        Some(c) => c,
+        None => return 0,
+    };
+
+    let mut wgpu_usage = wgpu::BufferUsages::empty();
+    if usage & 0x1 != 0 { wgpu_usage |= wgpu::BufferUsages::VERTEX; }
+    if usage & 0x2 != 0 { wgpu_usage |= wgpu::BufferUsages::INDEX; }
+    if usage & 0x4 != 0 { wgpu_usage |= wgpu::BufferUsages::UNIFORM; }
+    if usage & 0x8 != 0 { wgpu_usage |= wgpu::BufferUsages::STORAGE; }
+    if usage & 0x10 != 0 { wgpu_usage |= wgpu::BufferUsages::COPY_DST; }
+    if usage & 0x20 != 0 { wgpu_usage |= wgpu::BufferUsages::COPY_SRC; }
+
+    let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("gfx_buffer"),
+        size,
+        usage: wgpu_usage,
+        mapped_at_creation: false,
+    });
+
+    let handle = next_buffer_handle();
+    buffers().lock().unwrap().insert(handle, buffer);
+    handle
+}
+
+/// Upload data to a buffer.
+///
+/// # Safety
+/// `buffer_handle` must be valid. `data` must be valid for `data_len` bytes.
+pub unsafe fn gfx_buffer_set_data(
+    buffer_handle: u64,
+    data: *const u8,
+    data_len: usize,
+    offset: u64,
+) -> i32 {
+    if data.is_null() {
+        return -1;
+    }
+    let data = unsafe { std::slice::from_raw_parts(data, data_len) };
+
+    let buffers_guard = match buffers().lock() {
+        Ok(b) => b,
+        Err(_) => return -1,
+    };
+    let buffer = match buffers_guard.get(&buffer_handle) {
+        Some(b) => b.clone(),
+        None => return -2,
+    };
+    drop(buffers_guard);
+
+    // Get queue from any context
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return -1,
+    };
+    let queue = match contexts.values().next() {
+        Some(ctx) => ctx.queue.clone(),
+        None => return -3,
+    };
+
+    queue.write_buffer(&buffer, offset, data);
+    0
+}
+
+/// Destroy a GPU buffer.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_buffer_create`.
+pub unsafe fn gfx_buffer_destroy(handle: u64) {
+    buffers().lock().unwrap().remove(&handle);
+}
+
+// ---------------------------------------------------------------------------
 // Bind group layout storage
 // ---------------------------------------------------------------------------
 
@@ -819,6 +922,193 @@ pub unsafe fn gfx_bind_group_create(
 /// `handle` must have been returned by `gfx_bind_group_create`.
 pub unsafe fn gfx_bind_group_destroy(handle: u64) {
     bind_groups().lock().unwrap().remove(&handle);
+}
+
+// ---------------------------------------------------------------------------
+// Sampler storage
+// ---------------------------------------------------------------------------
+
+type SamplerMap = HashMap<u64, wgpu::Sampler>;
+
+static SAMPLERS: OnceLock<Mutex<SamplerMap>> = OnceLock::new();
+
+fn samplers() -> &'static Mutex<HashMap<u64, wgpu::Sampler>> {
+    SAMPLERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_SAMPLER_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_sampler_handle() -> u64 {
+    NEXT_SAMPLER_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create a sampler.
+///
+/// # Safety
+/// `gpu_handle` must be valid.
+pub unsafe fn gfx_sampler_create(
+    gpu_handle: u64,
+    mag_filter: u32,
+    min_filter: u32,
+) -> u64 {
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    let ctx = match contexts.get(&gpu_handle) {
+        Some(c) => c,
+        None => return 0,
+    };
+
+    let mag = match mag_filter {
+        0 => wgpu::FilterMode::Nearest,
+        1 => wgpu::FilterMode::Linear,
+        _ => wgpu::FilterMode::Linear,
+    };
+    let min = match min_filter {
+        0 => wgpu::FilterMode::Nearest,
+        1 => wgpu::FilterMode::Linear,
+        _ => wgpu::FilterMode::Linear,
+    };
+
+    let sampler = ctx.device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("gfx_sampler"),
+        mag_filter: mag,
+        min_filter: min,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        ..Default::default()
+    });
+
+    let handle = next_sampler_handle();
+    samplers().lock().unwrap().insert(handle, sampler);
+    handle
+}
+
+/// Destroy a sampler.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_sampler_create`.
+pub unsafe fn gfx_sampler_destroy(handle: u64) {
+    samplers().lock().unwrap().remove(&handle);
+}
+
+// ---------------------------------------------------------------------------
+// Texture view storage
+// ---------------------------------------------------------------------------
+
+type TextureViewMap = HashMap<u64, wgpu::TextureView>;
+
+static TEXTURE_VIEWS: OnceLock<Mutex<TextureViewMap>> = OnceLock::new();
+
+fn texture_views() -> &'static Mutex<HashMap<u64, wgpu::TextureView>> {
+    TEXTURE_VIEWS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_TEXTURE_VIEW_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_texture_view_handle() -> u64 {
+    NEXT_TEXTURE_VIEW_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create a texture view.
+///
+/// # Safety
+/// `texture_handle` must be valid.
+pub unsafe fn gfx_texture_view_create(texture_handle: u64) -> u64 {
+    let textures = match textures_map().lock() {
+        Ok(t) => t,
+        Err(_) => return 0,
+    };
+    let texture = match textures.get(&texture_handle) {
+        Some(t) => t.clone(),
+        None => return 0,
+    };
+
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let handle = next_texture_view_handle();
+    texture_views().lock().unwrap().insert(handle, view);
+    handle
+}
+
+/// Destroy a texture view.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_texture_view_create`.
+pub unsafe fn gfx_texture_view_destroy(handle: u64) {
+    texture_views().lock().unwrap().remove(&handle);
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline layout storage
+// ---------------------------------------------------------------------------
+
+type PipelineLayoutMap = HashMap<u64, wgpu::PipelineLayout>;
+
+static PIPELINE_LAYOUTS: OnceLock<Mutex<PipelineLayoutMap>> = OnceLock::new();
+
+fn pipeline_layouts() -> &'static Mutex<HashMap<u64, wgpu::PipelineLayout>> {
+    PIPELINE_LAYOUTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_PIPELINE_LAYOUT_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_pipeline_layout_handle() -> u64 {
+    NEXT_PIPELINE_LAYOUT_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create a pipeline layout from bind group layouts.
+///
+/// # Safety
+/// `gpu_handle` must be valid. `layout_handles` must point to `count` valid bind group layout handles.
+pub unsafe fn gfx_pipeline_layout_create(
+    gpu_handle: u64,
+    layout_handles: *const u64,
+    count: u32,
+) -> u64 {
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    let ctx = match contexts.get(&gpu_handle) {
+        Some(c) => c,
+        None => return 0,
+    };
+
+    let bgl_guard = match bind_group_layouts().lock() {
+        Ok(l) => l,
+        Err(_) => return 0,
+    };
+
+    let mut layouts: Vec<Option<&wgpu::BindGroupLayout>> = Vec::new();
+    for i in 0..count as usize {
+        let h = *layout_handles.add(i);
+        if let Some(l) = bgl_guard.get(&h) {
+            layouts.push(Some(l));
+        } else {
+            layouts.push(None);
+        }
+    }
+
+    let pipeline_layout = ctx.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("gfx_pipeline_layout"),
+        bind_group_layouts: &layouts,
+        immediate_size: 0,
+    });
+
+    drop(bgl_guard);
+
+    let handle = next_pipeline_layout_handle();
+    pipeline_layouts().lock().unwrap().insert(handle, pipeline_layout);
+    handle
+}
+
+/// Destroy a pipeline layout.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_pipeline_layout_create`.
+pub unsafe fn gfx_pipeline_layout_destroy(handle: u64) {
+    pipeline_layouts().lock().unwrap().remove(&handle);
 }
 
 // ---------------------------------------------------------------------------
@@ -1629,17 +1919,8 @@ fn next_vertex_buffer_handle() -> u64 {
     NEXT_VERTEX_BUFFER_HANDLE.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Texture view storage (keyed by texture handle).
-type TextureViewMap = HashMap<u64, wgpu::TextureView>;
-
-static TEXTURE_VIEWS: OnceLock<Mutex<TextureViewMap>> = OnceLock::new();
-
-fn texture_views() -> &'static Mutex<HashMap<u64, wgpu::TextureView>> {
-    TEXTURE_VIEWS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Pipeline cache keyed by (vertex_handle, fragment_handle, surface_format).
-type PipelineCacheKey = (u64, u64, u32);
+/// Pipeline cache keyed by (vertex_handle, fragment_handle, surface_format, pipeline_layout_handle).
+type PipelineCacheKey = (u64, u64, u32, u64);
 
 type PipelineCacheMap = HashMap<PipelineCacheKey, u64>;
 
@@ -1694,8 +1975,9 @@ fn get_or_create_pipeline(
     vertex_shader_handle: u64,
     fragment_shader_handle: u64,
     surface_format: u32,
+    pipeline_layout_handle: u64,
 ) -> Option<u64> {
-    let key = (vertex_shader_handle, fragment_shader_handle, surface_format);
+    let key = (vertex_shader_handle, fragment_shader_handle, surface_format, pipeline_layout_handle);
 
     // Check cache first.
     {
@@ -1727,9 +2009,18 @@ fn get_or_create_pipeline(
         _ => return None,
     };
 
+    let layout = match pipeline_layouts().lock() {
+        Ok(l) => l,
+        Err(_) => return None,
+    };
+    let pipeline_layout = match layout.get(&pipeline_layout_handle) {
+        Some(pl) => pl,
+        None => return None,
+    };
+
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("canvas_pipeline"),
-        layout: None,
+        layout: Some(pipeline_layout),
         vertex: wgpu::VertexState {
             module: vertex_shader,
             entry_point: Some("vs_main"),
@@ -1807,6 +2098,27 @@ pub unsafe fn gfx_pipeline_create_from_stages(
         return 0;
     }
 
+    // Get or create default bind group layout (binding 0: texture, binding 1: sampler).
+    let bgl_handle = {
+        let layouts = match bind_group_layouts().lock() {
+            Ok(l) => l,
+            Err(_) => return 0,
+        };
+        // Find first bind group layout (should be the default one created at init)
+        layouts.keys().next().copied().unwrap_or(0)
+    };
+
+    // Create pipeline layout with the bind group layout.
+    let layout_handles: [u64; 1] = [bgl_handle];
+    let pipeline_layout_handle = gfx_pipeline_layout_create(
+        gpu_handle,
+        layout_handles.as_ptr(),
+        1,
+    );
+    if pipeline_layout_handle == 0 {
+        return 0;
+    }
+
     // Create the pipeline using a temporary device reference.
     let device = {
         let ctx = match contexts.get(&gpu_handle) {
@@ -1821,6 +2133,7 @@ pub unsafe fn gfx_pipeline_create_from_stages(
         vertex_shader_handle,
         fragment_shader_handle,
         surface_format,
+        pipeline_layout_handle,
     ) {
         Some(h) => h,
         None => return 0,
@@ -1876,7 +2189,7 @@ pub unsafe fn gfx_draw_list_execute(
     };
 
     // Get surface format from the frame texture.
-    let surface_format: u32 = 1; // RGBA8Unorm default
+    let _surface_format: u32 = 1; // RGBA8Unorm default (used via pipeline cache key)
 
     let view = frame
         .texture
@@ -2130,12 +2443,22 @@ pub unsafe fn gfx_draw_list_execute(
     render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
     render_pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint16);
 
+    // Default bind group (white texture) for commands without textures.
+    let default_bind_group = {
+        let bgs = match bind_groups().lock() {
+            Ok(b) => b,
+            Err(_) => return -1,
+        };
+        bgs.keys().next().copied().unwrap_or(0)
+    };
+
     // Group draw calls by pipeline handle for efficient state changes.
     // Walk commands, look up each pipeline, set it, and draw.
     let mut vertex_offset: u32 = 0;
     let mut index_offset: u32 = 0;
     let mut current_pipeline: Option<u64> = None;
     let mut current_pipeline_obj: Option<wgpu::RenderPipeline> = None;
+    let mut current_bg: Option<u64> = None;
 
     for cmd in &cmds {
         let cmd_pipeline = cmd.pipeline_handle;
@@ -2154,6 +2477,8 @@ pub unsafe fn gfx_draw_list_execute(
             if let Some(ref pl) = current_pipeline_obj {
                 render_pass.set_pipeline(pl);
             }
+            // Reset bind group when pipeline changes
+            current_bg = None;
         }
 
         if current_pipeline_obj.is_none() {
@@ -2172,10 +2497,33 @@ pub unsafe fn gfx_draw_list_execute(
             continue;
         }
 
+        // Determine bind group: use command's texture if available, else default.
+        let cmd_bg = if cmd.texture_handle != 0 {
+            // Look up existing bind group for this texture, or use default.
+            // For simplicity, use the default bind group (white texture) for all commands.
+            // Per-texture bind groups require texture view management (Phase 3).
+            default_bind_group
+        } else {
+            default_bind_group
+        };
+
+        // Set bind group if changed.
+        if current_bg != Some(cmd_bg) && cmd_bg != 0 {
+            current_bg = Some(cmd_bg);
+            match bind_groups().lock() {
+                Ok(bgs) => {
+                    if let Some(bg) = bgs.get(&cmd_bg) {
+                        render_pass.set_bind_group(0, bg, &[]);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+
         // Count vertices/indices for this command type.
         let (vcount, icount) = match cmd.cmd_type {
-            0 | 1 | 3 => (4, 6), // line, rect, texture_rect
-            2 => (18, 48),       // circle: 1 center + 17 edge = 18 verts, 16*3=48 indices
+            0 | 1 | 3 => (4, 6),
+            2 => (18, 48),
             4 => {
                 let npts = (cmd.param0 as i32).clamp(3, 8);
                 (npts as u32, (npts - 2) * 3)

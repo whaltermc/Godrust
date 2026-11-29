@@ -908,6 +908,104 @@ pub unsafe extern "C" fn gfx_pipeline_create_from_stages(
     }
 }
 
+/// Create a GPU buffer.
+///
+/// # Safety
+/// `gpu_handle` must have been returned by `gdx_gpu_create_context`.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_buffer_create(
+    gpu_handle: u64,
+    size: u64,
+    usage: u32,
+) -> u64 {
+    unsafe { gdx_gpu::gfx_buffer_create(gpu_handle, size, usage) }
+}
+
+/// Upload data to a GPU buffer.
+///
+/// # Safety
+/// `buffer_handle` must be valid. `data` must be valid for `data_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_buffer_set_data(
+    buffer_handle: u64,
+    data: *const u8,
+    data_len: usize,
+    offset: u64,
+) -> i32 {
+    unsafe { gdx_gpu::gfx_buffer_set_data(buffer_handle, data, data_len, offset) }
+}
+
+/// Destroy a GPU buffer.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_buffer_create`.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_buffer_destroy(handle: u64) {
+    unsafe { gdx_gpu::gfx_buffer_destroy(handle) }
+}
+
+/// Create a sampler.
+///
+/// # Safety
+/// `gpu_handle` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_sampler_create(
+    gpu_handle: u64,
+    mag_filter: u32,
+    min_filter: u32,
+) -> u64 {
+    unsafe { gdx_gpu::gfx_sampler_create(gpu_handle, mag_filter, min_filter) }
+}
+
+/// Destroy a sampler.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_sampler_create`.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_sampler_destroy(handle: u64) {
+    unsafe { gdx_gpu::gfx_sampler_destroy(handle) }
+}
+
+/// Create a texture view.
+///
+/// # Safety
+/// `texture_handle` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_texture_view_create(texture_handle: u64) -> u64 {
+    unsafe { gdx_gpu::gfx_texture_view_create(texture_handle) }
+}
+
+/// Destroy a texture view.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_texture_view_create`.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_texture_view_destroy(handle: u64) {
+    unsafe { gdx_gpu::gfx_texture_view_destroy(handle) }
+}
+
+/// Create a pipeline layout from bind group layouts.
+///
+/// # Safety
+/// `gpu_handle` must be valid. `layout_handles` must point to `count` valid bind group layout handles.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_pipeline_layout_create(
+    gpu_handle: u64,
+    layout_handles: *const u64,
+    count: u32,
+) -> u64 {
+    unsafe { gdx_gpu::gfx_pipeline_layout_create(gpu_handle, layout_handles, count) }
+}
+
+/// Destroy a pipeline layout.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_pipeline_layout_create`.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_pipeline_layout_destroy(handle: u64) {
+    unsafe { gdx_gpu::gfx_pipeline_layout_destroy(handle) }
+}
+
 /// Set backend priority order for GPU context creation.
 ///
 /// # Safety

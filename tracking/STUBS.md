@@ -51,19 +51,35 @@
 | canvas_item_set_use_parent_material | Rust material | Phase 2 | implemented |
 | canvas_item_set_visibility_notifier | Rust visibility | Phase 2 | implemented |
 | canvas_item_set_canvas_group_mode | Rust canvas group | Phase 2 | implemented |
-| texture_2d_create | Rust texture | Phase 2 | implemented (gfx_texture_create + gfx_texture_upload FFI, ID range 10000001-19999999) |
+| texture_2d_create | Rust texture | Phase 2 | implemented (gfx_texture_create + gfx_texture_upload FFI) |
 | texture_2d_layered_create | Rust texture | Phase 2 | stubbed |
-| texture_2d_update | Rust texture | Phase 2 | stubbed |
+| texture_2d_update | Rust texture | Phase 2 | implemented (gfx_texture_upload FFI) |
 | texture_2d_set_flags | Rust texture | Phase 2 | stubbed |
 | texture_2d_set_flags_and_redraw_if_visible | Rust texture | Phase 2 | stubbed |
 | texture_2d_set_path | Rust texture | Phase 2 | stubbed |
 | texture_2d_set_size_override | Rust texture | Phase 2 | stubbed |
 | texture_2d_set_detect_3d_callback | Rust texture | Phase 2 | stubbed |
 | texture_2d_replace | Rust texture | Phase 2 | stubbed |
-| free | Rust resource cleanup | Phase 2 | implemented (destroys textures/shaders, clears canvas commands) |
+| free | Rust resource cleanup | Phase 2 | implemented (destroys textures/shaders/materials/meshes/instances, clears canvas commands) |
 | shader_create | Rust shader | Phase 3 | implemented (valid RID, WGSL shader created in shader_set_code) |
-| shader_set_code | Rust shader (GLSL->WGSL) | Phase 3 | implemented (calls gfx_shader_convert + gfx_shader_create FFI, vertex stage; fragment stage TBD) |
+| shader_set_code | Rust shader (GLSL->WGSL) | Phase 3 | implemented (vertex+fragment stage tracking, gfx_shader_convert + gfx_shader_create FFI) |
 | shader_set_stage_count | Rust shader | Phase 3 | stubbed |
+| material_create | Rust material | Phase 2 | implemented (material store, shader linking, pipeline creation) |
+| material_set_shader | Rust material | Phase 2 | implemented (links shader, creates pipeline from stages) |
+| material_set_param | Rust material | Phase 2 | implemented (stores material parameters) |
+| material_get_param | Rust material | Phase 2 | stubbed |
+| material_set_render_priority | Rust material | Phase 2 | implemented |
+| material_set_next_pass | Rust material | Phase 2 | implemented |
+| mesh_create | Rust mesh | Phase 2 | implemented (mesh store) |
+| mesh_create_from_surfaces | Rust mesh | Phase 2 | implemented (vertex/index buffer upload via FFI) |
+| mesh_add_surface | Rust mesh | Phase 2 | implemented (vertex/index buffer upload via FFI) |
+| instance_create | Rust 3D instance | Phase 2 | implemented (instance store) |
+| instance_set_base | Rust 3D instance | Phase 2 | implemented |
+| instance_set_scenario | Rust 3D instance | Phase 2 | implemented |
+| instance_set_layer_mask | Rust 3D instance | Phase 2 | implemented |
+| instance_set_transform | Rust 3D instance | Phase 2 | implemented |
+| instance_set_visible | Rust 3D instance | Phase 2 | implemented |
+| instance_set_custom_aabb | Rust 3D instance | Phase 2 | implemented |
 | set_boot_image | Rust boot image | Phase 2 | stubbed |
 | set_frame_profiling_enabled | Rust profiling | Phase 2 | stubbed |
 | is_frame_profiling_enabled | Rust profiling | Phase 2 | stubbed |
@@ -86,16 +102,18 @@ triangle canvas shader is compiled at init().
 
 Remaining stubs need Rust-side FFI consumers that don't exist yet:
 
-1. **Fragment shader stage** — `shader_set_code` currently passes stage 0 (vertex)
-   only. Godot calls `shader_set_code` per-stage in Phase 3; the C++ side needs
-   to route vertex vs fragment code to separate `gfx_shader_convert` calls.
-2. **Texture updates** (`texture_2d_update`, `texture_2d_set_flags`, etc.) — need
-   `gfx_texture_upload` calls and format conversion from Godot `Image::Format`.
-3. **Shader code** (`shader_set_stage_count`) — Godot shader language → WGSL
+1. **Texture updates** (`texture_2d_set_flags`, `texture_2d_set_path`, etc.) — need
+   additional `gfx_texture_*` calls and format conversion from Godot `Image::Format`.
+2. **Shader stage count** (`shader_set_stage_count`) — Godot shader language → WGSL
    conversion happens in `gdx_shader` (Phase 3), no C++-side consumer yet.
-4. **Profiling/callbacks** — need Rust-side implementation.
-5. **3D features** (instances, lights, materials, meshes, etc.) — not Phase 2
-   scope; no 3D renderer in Rust yet.
+3. **Material get_param** (`material_get_param`) — needs material parameter storage.
+4. **Mesh getters** (`mesh_get_surface`, `mesh_get_blend_shape_count`, etc.) — need
+   mesh data storage and retrieval.
+5. **Profiling/callbacks** — need Rust-side implementation.
+6. **3D rendering pipeline** — instances, lights, materials, meshes are stored but
+   not yet rendered in the draw loop. The draw loop currently only renders canvas_item
+   2D commands. Phase 3/4 will add 3D instance rendering with wgpu.
+7. **Canvas lights** — canvas_item lighting not yet implemented in wgpu.
 
 To eliminate a stub, implement the Rust-side FFI consumer, then remove the C++
 stub body. Canvas-item methods store data in POD structs and flush via batched

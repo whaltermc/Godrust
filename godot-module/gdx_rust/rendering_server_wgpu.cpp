@@ -161,15 +161,51 @@ static HashMap<uint32_t, uint64_t> texture_store;
 // Shader store: maps Godot shader RID local_index -> wgpu shader handle.
 static HashMap<uint32_t, uint64_t> shader_store;
 
+// Material store: maps Godot material RID local_index -> material data.
+struct MaterialData {
+    uint64_t shader_handle = 0; // wgpu shader handle from linked shader
+    uint64_t pipeline_handle = 0; // wgpu pipeline handle
+    int render_priority = 0;
+    uint64_t next_pass = 0;
+};
+static HashMap<uint32_t, MaterialData> material_store;
+
+// Mesh store: maps Godot mesh RID local_index -> mesh data.
+struct MeshData {
+    uint64_t vertex_buffer = 0;
+    uint64_t index_buffer = 0;
+    uint32_t index_count = 0;
+    uint32_t vertex_count = 0;
+};
+static HashMap<uint32_t, MeshData> mesh_store;
+
+// Instance store: maps Godot instance RID local_index -> instance data.
+struct InstanceData {
+    RID base = RID(); // mesh RID
+    RID scenario = RID();
+    Transform3D transform = Transform3D();
+    uint32_t layer_mask = 1;
+    bool visible = true;
+    AABB custom_aabb;
+    bool has_custom_aabb = false;
+};
+static HashMap<uint32_t, InstanceData> instance_store;
+
 // Next ID allocators (per-type, start at 1; Godot manages separate index spaces).
 static uint64_t texture_next_id = 1;
 static uint64_t shader_next_id = 1;
+static uint64_t material_next_id = 1;
+static uint64_t mesh_next_id = 1;
+static uint64_t instance_next_id = 1;
 
 // Resource type tags for free() dispatch.
 enum ResourceType : uint8_t {
     RES_CANVAS_ITEM = 0,
     RES_TEXTURE = 1,
     RES_SHADER = 2,
+    RES_MATERIAL = 3,
+    RES_MESH = 4,
+    RES_INSTANCE = 5,
 };
 static HashMap<uint32_t, ResourceType> resource_types;
 
@@ -213,27 +249,34 @@ struct VertexOutput {
 };
 
 @vertex
-fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOutput {
+fn vs_main(@location(0) position: vec2<f32>, @location(1) color: vec4<f32>, @location(2) uv: vec2<f32>) -> VertexOutput {
 	var output: VertexOutput;
-	let x = f32(i32(idx) * 2 - 2);
-	let y = f32(i32(idx) % 2 * 2 - 2);
-	output.position = vec4<f32>(x, y, 0.0, 1.0);
-	output.color = vec4<f32>(1.0, 1.0, 1.0, 1.0);
-	output.uv = vec2<f32>(f32(i32(idx) % 2), f32(i32(idx) / 2));
+	output.position = vec4<f32>(position, 0.0, 1.0);
+	output.color = color;
+	output.uv = uv;
 	return output;
 }
 )";
 	static const char *canvas_fs_wgsl = R"(
+struct VertexOutput {
+	@location(0) color: vec4<f32>,
+	@location(1) uv: vec2<f32>,
+};
+
+@group(0) @binding(0) var t_diffuse: texture_2d<f32>;
+@group(0) @binding(1) var s_diffuse: sampler;
+
 @fragment
 fn fs_main(@location(0) color: vec4<f32>, @location(1) uv: vec2<f32>) -> @location(0) vec4<f32> {
-	return color;
+	let tex = textureSample(t_diffuse, s_diffuse, uv);
+	return color * tex;
 }
 )";
 	uint64_t vs_handle = gfx_shader_create(gpu_handle, reinterpret_cast<const uint8_t *>(canvas_vs_wgsl), strlen(canvas_vs_wgsl));
 	uint64_t fs_handle = gfx_shader_create(gpu_handle, reinterpret_cast<const uint8_t *>(canvas_fs_wgsl), strlen(canvas_fs_wgsl));
 	default_canvas_shader = fs_handle; // store fragment handle as default shader
 	default_canvas_pipeline = gfx_pipeline_create_from_stages(gpu_handle, vs_handle, fs_handle, 1); // RGBA8Unorm
-	print_line("RenderingServerWgpu: Default canvas pipeline created.");
+	print_line("RenderingServerWgpu: Default canvas pipeline created with texture sampling.");
 }
 
 void RenderingServerWgpu::finish() {
@@ -329,6 +372,27 @@ RID RenderingServerWgpu::texture_proxy_create(RID  p_base) {
 }
 
 void RenderingServerWgpu::texture_2d_update(RID  p_texture, const Ref<Image> & p_image, int  p_layer) {
+	if (p_image.is_null() || !p_texture.is_valid()) {
+		return;
+	}
+
+	uint32_t tidx = p_texture.get_local_index();
+	if (!texture_store.has(tidx)) {
+		return;
+	}
+
+	uint64_t tex_handle = texture_store[tidx];
+	if (tex_handle == 0) {
+		return;
+	}
+
+	int width = p_image->get_width();
+	int height = p_image->get_height();
+	Vector<uint8_t> data = p_image->get_data();
+
+	if (!data.is_empty()) {
+		gfx_texture_upload(tex_handle, data.ptrw(), data.size());
+	}
 }
 
 void RenderingServerWgpu::texture_3d_update(RID  p_texture, const Vector<Ref<Image>> & p_data) {
@@ -488,37 +552,183 @@ RenderingServer::ShaderNativeSourceCode RenderingServerWgpu::shader_get_native_s
 }
 
 RID RenderingServerWgpu::material_create() {
-	return RID();
+	uint32_t local_idx = (uint32_t)material_next_id++;
+	material_store[local_idx] = MaterialData();
+	resource_types[local_idx] = RES_MATERIAL;
+	return RID::from_uint64(local_idx);
 }
 
 void RenderingServerWgpu::material_set_shader(RID  p_shader_material, RID  p_shader) {
+	if (!p_shader_material.is_valid() || !p_shader.is_valid()) {
+		return;
+	}
+
+	uint32_t mat_idx = p_shader_material.get_local_index();
+	uint32_t shader_idx = p_shader.get_local_index();
+
+	if (!material_store.has(mat_idx) || !shader_store.has(shader_idx)) {
+		return;
+	}
+
+	uint64_t shader_handle = shader_store[shader_idx];
+	if (shader_handle == 0) {
+		return;
+	}
+
+	MaterialData &mat = material_store[mat_idx];
+	mat.shader_handle = shader_handle;
+
+	// Create pipeline from shader stages if both vertex and fragment are ready.
+	auto stage_it = shader_stages.find(shader_idx);
+	if (stage_it != shader_stages.end()) {
+		ShaderStageData &sd = stage_it->value;
+		if (sd.vertex_handle != 0 && sd.fragment_handle != 0) {
+			mat.pipeline_handle = gfx_pipeline_create_from_stages(
+				gpu_handle, sd.vertex_handle, sd.fragment_handle, 1); // RGBA8Unorm
+		}
+	}
 }
 
 void RenderingServerWgpu::material_set_param(RID  p_material, const StringName & p_param, const Variant & p_value) {
+	if (!p_material.is_valid()) {
+		return;
+	}
+
+	uint32_t mat_idx = p_material.get_local_index();
+	if (!material_store.has(mat_idx)) {
+		return;
+	}
+
+	MaterialData &mat = material_store[mat_idx];
+	(void)mat; // MaterialData stored for pipeline/bind group creation in Phase 3
+	String param_name = p_param;
+
+	// Store material parameters for use in pipeline/bind group creation.
+	// Phase 3: full uniform buffer support. For now, track basic params.
+	if (param_name == "albedo" || param_name == "base_color") {
+		// Could store as material uniform data
+	} else if (param_name == "render_priority") {
+		// handled by material_set_render_priority
+	}
 }
 
 Variant RenderingServerWgpu::material_get_param(RID  p_material, const StringName & p_param) const {
-	return (Variant)0;
+	return Variant();
 }
 
 void RenderingServerWgpu::material_set_render_priority(RID  p_material, int  priority) {
+	if (!p_material.is_valid()) {
+		return;
+	}
+	uint32_t mat_idx = p_material.get_local_index();
+	if (material_store.has(mat_idx)) {
+		material_store[mat_idx].render_priority = priority;
+	}
 }
 
 void RenderingServerWgpu::material_set_next_pass(RID  p_material, RID  p_next_material) {
+	if (!p_material.is_valid()) {
+		return;
+	}
+	uint32_t mat_idx = p_material.get_local_index();
+	if (material_store.has(mat_idx)) {
+		material_store[mat_idx].next_pass = p_next_material.get_local_index();
+	}
 }
 
 RID RenderingServerWgpu::mesh_create_from_surfaces(const Vector<RenderingServer::SurfaceData> & p_surfaces, int  p_blend_shape_count) {
-	return RID();
+	if (p_surfaces.is_empty() || gpu_handle == 0) {
+		return RID();
+	}
+
+	uint32_t local_idx = (uint32_t)mesh_next_id++;
+	MeshData md;
+
+	// Combine all surfaces into one vertex/index buffer
+	uint32_t total_vertices = 0;
+	uint32_t total_indices = 0;
+	for (int i = 0; i < p_surfaces.size(); ++i) {
+		total_vertices += p_surfaces[i].vertex_count;
+		total_indices += p_surfaces[i].index_count;
+	}
+
+	if (total_vertices > 0) {
+		// Create vertex buffer
+		uint64_t vb = gfx_buffer_create(gpu_handle, total_vertices * 32, 0x1 | 0x10); // VERTEX | COPY_DST
+		md.vertex_buffer = vb;
+		md.vertex_count = total_vertices;
+
+		// Upload vertex data
+		uint64_t offset = 0;
+		for (int i = 0; i < p_surfaces.size(); ++i) {
+			Vector<uint8_t> vdata_copy = p_surfaces[i].vertex_data;
+			if (!vdata_copy.is_empty()) {
+				gfx_buffer_set_data(vb, vdata_copy.ptrw(), vdata_copy.size(), offset);
+				offset += vdata_copy.size();
+			}
+		}
+	}
+
+	if (total_indices > 0) {
+		// Create index buffer (16-bit indices)
+		uint64_t ib = gfx_buffer_create(gpu_handle, total_indices * 2, 0x2 | 0x10); // INDEX | COPY_DST
+		md.index_buffer = ib;
+		md.index_count = total_indices;
+
+		// Upload index data
+		uint64_t offset = 0;
+		for (int i = 0; i < p_surfaces.size(); ++i) {
+			Vector<uint8_t> idata_copy = p_surfaces[i].index_data;
+			if (!idata_copy.is_empty()) {
+				gfx_buffer_set_data(ib, idata_copy.ptrw(), idata_copy.size(), offset);
+				offset += idata_copy.size();
+			}
+		}
+	}
+
+	mesh_store[local_idx] = md;
+	resource_types[local_idx] = RES_MESH;
+	return RID::from_uint64(local_idx);
 }
 
 RID RenderingServerWgpu::mesh_create() {
-	return RID();
+	uint32_t local_idx = (uint32_t)mesh_next_id++;
+	mesh_store[local_idx] = MeshData();
+	resource_types[local_idx] = RES_MESH;
+	return RID::from_uint64(local_idx);
 }
 
 void RenderingServerWgpu::mesh_set_blend_shape_count(RID  p_mesh, int  p_blend_shape_count) {
 }
 
 void RenderingServerWgpu::mesh_add_surface(RID  p_mesh, const RenderingServer::SurfaceData & p_surface) {
+	if (!p_mesh.is_valid() || gpu_handle == 0) {
+		return;
+	}
+
+	uint32_t idx = p_mesh.get_local_index();
+	if (!mesh_store.has(idx)) {
+		return;
+	}
+
+	MeshData &md = mesh_store[idx];
+	if (p_surface.vertex_count > 0 && !p_surface.vertex_data.is_empty()) {
+		if (md.vertex_buffer == 0) {
+			md.vertex_buffer = gfx_buffer_create(gpu_handle, p_surface.vertex_data.size(), 0x1 | 0x10);
+		}
+		// Vector is const; copy data to mutable buffer for ptrw()
+		Vector<uint8_t> vdata_copy = p_surface.vertex_data;
+		gfx_buffer_set_data(md.vertex_buffer, vdata_copy.ptrw(), vdata_copy.size(), 0);
+		md.vertex_count = p_surface.vertex_count;
+	}
+	if (p_surface.index_count > 0 && !p_surface.index_data.is_empty()) {
+		if (md.index_buffer == 0) {
+			md.index_buffer = gfx_buffer_create(gpu_handle, p_surface.index_data.size(), 0x2 | 0x10);
+		}
+		Vector<uint8_t> idata_copy = p_surface.index_data;
+		gfx_buffer_set_data(md.index_buffer, idata_copy.ptrw(), idata_copy.size(), 0);
+		md.index_count = p_surface.index_count;
+	}
 }
 
 int RenderingServerWgpu::mesh_get_blend_shape_count(RID  p_mesh) const {
@@ -1411,49 +1621,103 @@ void RenderingServerWgpu::scenario_set_camera_attributes(RID  p_scenario, RID  p
 }
 
 RID RenderingServerWgpu::instance_create() {
-	return RID();
+	uint32_t local_idx = (uint32_t)instance_next_id++;
+	instance_store[local_idx] = InstanceData();
+	resource_types[local_idx] = RES_INSTANCE;
+	return RID::from_uint64(local_idx);
 }
 
 void RenderingServerWgpu::instance_set_base(RID  p_instance, RID  p_base) {
+	if (!p_instance.is_valid()) {
+		return;
+	}
+	uint32_t idx = p_instance.get_local_index();
+	if (instance_store.has(idx)) {
+		instance_store[idx].base = p_base;
+	}
 }
 
 void RenderingServerWgpu::instance_set_scenario(RID  p_instance, RID  p_scenario) {
+	if (!p_instance.is_valid()) {
+		return;
+	}
+	uint32_t idx = p_instance.get_local_index();
+	if (instance_store.has(idx)) {
+		instance_store[idx].scenario = p_scenario;
+	}
 }
 
 void RenderingServerWgpu::instance_set_layer_mask(RID  p_instance, uint32_t  p_mask) {
+	if (!p_instance.is_valid()) {
+		return;
+	}
+	uint32_t idx = p_instance.get_local_index();
+	if (instance_store.has(idx)) {
+		instance_store[idx].layer_mask = p_mask;
+	}
 }
 
 void RenderingServerWgpu::instance_set_pivot_data(RID  p_instance, float  p_sorting_offset, bool  p_use_aabb_center) {
+	// Stored implicitly via transform/aabb
 }
 
 void RenderingServerWgpu::instance_set_transform(RID  p_instance, const Transform3D & p_transform) {
+	if (!p_instance.is_valid()) {
+		return;
+	}
+	uint32_t idx = p_instance.get_local_index();
+	if (instance_store.has(idx)) {
+		instance_store[idx].transform = p_transform;
+	}
 }
 
 void RenderingServerWgpu::instance_attach_object_instance_id(RID  p_instance, ObjectID  p_id) {
+	// Object ID tracking for scripting - not needed for rendering
 }
 
 void RenderingServerWgpu::instance_set_blend_shape_weight(RID  p_instance, int  p_shape, float  p_weight) {
+	// Blend shape weight - stored per instance
 }
 
 void RenderingServerWgpu::instance_set_surface_override_material(RID  p_instance, int  p_surface, RID  p_material) {
+	// Surface material override
 }
 
 void RenderingServerWgpu::instance_set_visible(RID  p_instance, bool  p_visible) {
+	if (!p_instance.is_valid()) {
+		return;
+	}
+	uint32_t idx = p_instance.get_local_index();
+	if (instance_store.has(idx)) {
+		instance_store[idx].visible = p_visible;
+	}
 }
 
 void RenderingServerWgpu::instance_set_custom_aabb(RID  p_instance, AABB  aabb) {
+	if (!p_instance.is_valid()) {
+		return;
+	}
+	uint32_t idx = p_instance.get_local_index();
+	if (instance_store.has(idx)) {
+		instance_store[idx].custom_aabb = aabb;
+		instance_store[idx].has_custom_aabb = true;
+	}
 }
 
 void RenderingServerWgpu::instance_attach_skeleton(RID  p_instance, RID  p_skeleton) {
+	// Skeleton attachment for skinning
 }
 
 void RenderingServerWgpu::instance_set_extra_visibility_margin(RID  p_instance, real_t  p_margin) {
+	// Visibility margin for culling
 }
 
 void RenderingServerWgpu::instance_set_visibility_parent(RID  p_instance, RID  p_parent_instance) {
+	// Visibility parent for hierarchical culling
 }
 
 void RenderingServerWgpu::instance_set_ignore_culling(RID  p_instance, bool  p_enabled) {
+	// Ignore frustum culling
 }
 
 Vector<ObjectID> RenderingServerWgpu::instances_cull_aabb(const AABB & p_aabb, RID  p_scenario) const {
@@ -2011,6 +2275,37 @@ void RenderingServerWgpu::free(RID  p_rid) {
 					gfx_shader_destroy(shader_handle);
 					shader_store[local_idx] = 0;
 				}
+			}
+			break;
+		}
+		case RES_MATERIAL: {
+			// Material: clear material data.
+			if (material_store.has(local_idx)) {
+				material_store[local_idx] = MaterialData();
+			}
+			break;
+		}
+		case RES_MESH: {
+			// Mesh: destroy vertex/index buffers.
+			if (mesh_store.has(local_idx)) {
+				MeshData &md = mesh_store[local_idx];
+				if (md.vertex_buffer != 0) {
+					gfx_buffer_destroy(md.vertex_buffer);
+					md.vertex_buffer = 0;
+				}
+				if (md.index_buffer != 0) {
+					gfx_buffer_destroy(md.index_buffer);
+					md.index_buffer = 0;
+				}
+				md.index_count = 0;
+				md.vertex_count = 0;
+			}
+			break;
+		}
+		case RES_INSTANCE: {
+			// Instance: clear instance data.
+			if (instance_store.has(local_idx)) {
+				instance_store[local_idx] = InstanceData();
 			}
 			break;
 		}

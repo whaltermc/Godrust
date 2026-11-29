@@ -774,6 +774,78 @@ uint64_t gfx_pipeline_create_from_stages(
 );
 
 /**
+ * Create a GPU buffer.
+ *
+ * # Safety
+ * `gpu_handle` must have been returned by `gdx_gpu_create_context`.
+ */
+uint64_t gfx_buffer_create(uint64_t gpu_handle, uint64_t size, uint32_t usage);
+
+/**
+ * Upload data to a GPU buffer.
+ *
+ * # Safety
+ * `buffer_handle` must be valid. `data` must be valid for `data_len` bytes.
+ */
+int32_t gfx_buffer_set_data(uint64_t buffer_handle, const uint8_t *data, uintptr_t data_len, uintptr_t offset);
+
+/**
+ * Destroy a GPU buffer.
+ *
+ * # Safety
+ * `handle` must have been returned by `gfx_buffer_create`.
+ */
+void gfx_buffer_destroy(uint64_t handle);
+
+/**
+ * Create a sampler.
+ *
+ * # Safety
+ * `gpu_handle` must be valid.
+ */
+uint64_t gfx_sampler_create(uint64_t gpu_handle, uint32_t mag_filter, uint32_t min_filter);
+
+/**
+ * Destroy a sampler.
+ *
+ * # Safety
+ * `handle` must have been returned by `gfx_sampler_create`.
+ */
+void gfx_sampler_destroy(uint64_t handle);
+
+/**
+ * Create a texture view.
+ *
+ * # Safety
+ * `texture_handle` must be valid.
+ */
+uint64_t gfx_texture_view_create(uint64_t texture_handle);
+
+/**
+ * Destroy a texture view.
+ *
+ * # Safety
+ * `handle` must have been returned by `gfx_texture_view_create`.
+ */
+void gfx_texture_view_destroy(uint64_t handle);
+
+/**
+ * Create a pipeline layout from bind group layouts.
+ *
+ * # Safety
+ * `gpu_handle` must be valid. `layout_handles` must point to `count` valid bind group layout handles.
+ */
+uint64_t gfx_pipeline_layout_create(uint64_t gpu_handle, const uint64_t *layout_handles, uint32_t count);
+
+/**
+ * Destroy a pipeline layout.
+ *
+ * # Safety
+ * `handle` must have been returned by `gfx_pipeline_layout_create`.
+ */
+void gfx_pipeline_layout_destroy(uint64_t handle);
+
+/**
  * GPU backend preference.
  */
 typedef enum GpuBackend {
