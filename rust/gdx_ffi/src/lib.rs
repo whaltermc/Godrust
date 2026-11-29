@@ -874,6 +874,37 @@ pub unsafe extern "C" fn gfx_draw_list_sort(handle: u64) -> i32 {
     unsafe { gdx_gpu::gfx_draw_list_sort(handle) }
 }
 
+/// Execute a draw list against a surface: create pipelines, bind textures,
+/// upload vertex data, record draw calls, and submit to the queue.
+///
+/// # Safety
+/// `draw_list_handle` and `surface_handle` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_draw_list_execute(
+    draw_list_handle: u64,
+    surface_handle: u64,
+) -> i32 {
+    unsafe { gdx_gpu::gfx_draw_list_execute(draw_list_handle, surface_handle) }
+}
+
+/// Set backend priority order for GPU context creation.
+///
+/// # Safety
+/// `priorities` must point to 3 valid `GpuBackend` values.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_gpu_set_backend_priority(priorities: *const u32) -> i32 {
+    unsafe { gdx_gpu::gfx_gpu_set_backend_priority(priorities as *const gdx_gpu::GpuBackend) }
+}
+
+/// Get current backend priority order.
+///
+/// # Safety
+/// `out` must point to valid memory for 3 `GpuBackend` values.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_gpu_get_backend_priority(out: *mut u32) -> i32 {
+    unsafe { gdx_gpu::gfx_gpu_get_backend_priority(out as *mut gdx_gpu::GpuBackend) }
+}
+
 // ---------------------------------------------------------------------------
 // Culling FFI wrappers.
 // ---------------------------------------------------------------------------

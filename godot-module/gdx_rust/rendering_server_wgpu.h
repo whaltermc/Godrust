@@ -22,6 +22,16 @@ public:
 	virtual void init() override;
 	virtual void finish() override;
 
+	/// Set the Android window surface for wgpu rendering.
+	/// Called from DisplayServer when ANativeWindow is available.
+	void set_surface(uint64_t window_ptr);
+
+	/// Configure the surface size and format.
+	void configure_surface(int p_width, int p_height);
+
+	/// Set GPU backend priority order (Vulkan/GLES/GL).
+	void set_backend_priority(int p_backend0, int p_backend1, int p_backend2);
+
 	virtual RID texture_2d_create(const Ref<Image> &p_image) override;
 	virtual RID texture_2d_layered_create(const Vector<Ref<Image>> &p_layers, TextureLayeredType p_layered_type) override;
 	virtual RID texture_3d_create(Image::Format, int p_width, int p_height, int p_depth, bool p_mipmaps, const Vector<Ref<Image>> &p_data) override;

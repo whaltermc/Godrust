@@ -738,6 +738,41 @@ int32_t gfx_draw_list_cmd_count(uint64_t handle);
 int32_t gfx_draw_list_sort(uint64_t handle);
 
 /**
+ * Execute a draw list against a surface: create pipelines, bind textures,
+ * upload vertex data, record draw calls, and submit to the queue.
+ *
+ * # Safety
+ * `draw_list_handle` and `surface_handle` must be valid.
+ */
+int32_t gfx_draw_list_execute(uint64_t draw_list_handle, uint64_t surface_handle);
+
+/**
+ * GPU backend preference.
+ */
+typedef enum GpuBackend {
+  GPU_BACKEND_VULKAN = 0,
+  GPU_BACKEND_GLES = 1,
+  GPU_BACKEND_GL = 2,
+  GPU_BACKEND_AUTO = 3,
+} GpuBackend;
+
+/**
+ * Set backend priority order for GPU context creation.
+ *
+ * # Safety
+ * `priorities` must point to 3 valid GpuBackend values.
+ */
+int32_t gfx_gpu_set_backend_priority(const GpuBackend *priorities);
+
+/**
+ * Get current backend priority order.
+ *
+ * # Safety
+ * `out` must point to valid memory for 3 GpuBackend values.
+ */
+int32_t gfx_gpu_get_backend_priority(GpuBackend *out);
+
+/**
  * Create an empty culler.
  *
  * # Safety

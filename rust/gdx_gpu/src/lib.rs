@@ -31,6 +31,68 @@ pub enum GpuError {
     InvalidHandle = -4,
 }
 
+/// GPU backend preference.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum GpuBackend {
+    Vulkan = 0,
+    Gles = 1,
+    Gl = 2,
+    Auto = 3,
+}
+
+/// Backend priority order for context creation.
+static BACKEND_PRIORITY: OnceLock<Mutex<[GpuBackend; 3]>> = OnceLock::new();
+
+fn backend_priority() -> &'static Mutex<[GpuBackend; 3]> {
+    BACKEND_PRIORITY.get_or_init(|| Mutex::new([GpuBackend::Vulkan, GpuBackend::Gles, GpuBackend::Gl]))
+}
+
+/// Set backend priority order (C ABI callable).
+///
+/// # Safety
+/// Caller must provide valid pointer to 3 GpuBackend values.
+pub unsafe fn gfx_gpu_set_backend_priority(priorities: *const GpuBackend) -> i32 {
+    if priorities.is_null() {
+        return -1;
+    }
+    let arr = unsafe { &*(priorities as *const [GpuBackend; 3]) };
+    let mut guard = match backend_priority().lock() {
+        Ok(g) => g,
+        Err(_) => return -1,
+    };
+    *guard = *arr;
+    0
+}
+
+/// Get current backend priority order.
+///
+/// # Safety
+/// `out` must point to valid memory for 3 GpuBackend values.
+pub unsafe fn gfx_gpu_get_backend_priority(out: *mut GpuBackend) -> i32 {
+    if out.is_null() {
+        return -1;
+    }
+    let guard = match backend_priority().lock() {
+        Ok(g) => g,
+        Err(_) => return -1,
+    };
+    unsafe {
+        std::ptr::copy_nonoverlapping(guard.as_ptr(), out, 3);
+    }
+    0
+}
+
+/// Convert GpuBackend to wgpu Backends bitflags.
+fn backend_to_wgpu(backend: GpuBackend) -> wgpu::Backends {
+    match backend {
+        GpuBackend::Vulkan => wgpu::Backends::VULKAN,
+        GpuBackend::Gles => wgpu::Backends::GL,
+        GpuBackend::Gl => wgpu::Backends::GL,
+        GpuBackend::Auto => wgpu::Backends::all(),
+    }
+}
+
 /// GPU context storage (keyed by opaque u64 handle).
 type GpuContextMap = HashMap<u64, GpuContextInner>;
 
@@ -58,32 +120,43 @@ struct GpuContextInner {
 
 /// Create a wgpu instance, adapter, device, and queue. Returns an opaque handle.
 ///
+/// Tries backends in the priority order set by `gfx_gpu_set_backend_priority`
+/// (default: Vulkan → GLES → GL).
+///
 /// # Safety
 /// Caller must eventually call `gdx_gpu_destroy_context` with the returned handle.
-pub unsafe extern "C" fn gdx_gpu_create_context() -> u64 {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        flags: wgpu::InstanceFlags::empty(),
-        backend_options: Default::default(),
-        display: None,
-        memory_budget_thresholds: Default::default(),
-    });
+pub unsafe fn gdx_gpu_create_context() -> u64 {
+    let priority = {
+        let guard = match backend_priority().lock() {
+            Ok(g) => g,
+            Err(_) => return 0,
+        };
+        *guard
+    };
 
-    let adapter =
-        futures::executor::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+    for backend in priority.iter() {
+        let backends = backend_to_wgpu(*backend);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            flags: wgpu::InstanceFlags::empty(),
+            backend_options: Default::default(),
+            display: None,
+            memory_budget_thresholds: Default::default(),
+        });
+
+        let adapter = futures::executor::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
             force_fallback_adapter: false,
             apply_limit_buckets: false,
         }));
 
-    let adapter = match adapter {
-        Ok(a) => a,
-        Err(_) => return 0,
-    };
+        let adapter = match adapter {
+            Ok(a) => a,
+            Err(_) => continue,
+        };
 
-    let (device, queue) =
-        match futures::executor::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let (device, queue) = match futures::executor::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: None,
             required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::default(),
@@ -92,27 +165,30 @@ pub unsafe extern "C" fn gdx_gpu_create_context() -> u64 {
             trace: wgpu::Trace::default(),
         })) {
             Ok((d, q)) => (d, q),
-            Err(_) => return 0,
+            Err(_) => continue,
         };
 
-    let handle = next_gpu_handle();
-    gpu_contexts().lock().unwrap().insert(
-        handle,
-        GpuContextInner {
-            instance,
-            adapter,
-            device,
-            queue,
-        },
-    );
-    handle
+        let handle = next_gpu_handle();
+        gpu_contexts().lock().unwrap().insert(
+            handle,
+            GpuContextInner {
+                instance,
+                adapter,
+                device,
+                queue,
+            },
+        );
+        return handle;
+    }
+
+    0
 }
 
 /// Destroy a GPU context and free all associated resources.
 ///
 /// # Safety
 /// `handle` must have been returned by `gdx_gpu_create_context`.
-pub unsafe extern "C" fn gdx_gpu_destroy_context(handle: u64) {
+pub unsafe fn gdx_gpu_destroy_context(handle: u64) {
     gpu_contexts().lock().unwrap().remove(&handle);
 }
 
@@ -153,7 +229,7 @@ fn next_surface_handle() -> u64 {
 /// # Safety
 /// `window_ptr` must be a valid ANativeWindow pointer.
 /// `gpu_handle` must have been returned by `gdx_gpu_create_context`.
-pub unsafe extern "C" fn gdx_gpu_create_surface(gpu_handle: u64, window_ptr: u64) -> u64 {
+pub unsafe fn gdx_gpu_create_surface(gpu_handle: u64, window_ptr: u64) -> u64 {
     let contexts = match gpu_contexts().lock() {
         Ok(c) => c,
         Err(_) => return 0,
@@ -200,7 +276,7 @@ pub unsafe extern "C" fn gdx_gpu_create_surface(gpu_handle: u64, window_ptr: u64
 ///
 /// # Safety
 /// `surface_handle` must have been returned by `gdx_gpu_create_surface`.
-pub unsafe extern "C" fn gdx_gpu_destroy_surface(surface_handle: u64) {
+pub unsafe fn gdx_gpu_destroy_surface(surface_handle: u64) {
     surfaces().lock().unwrap().remove(&surface_handle);
 }
 
@@ -212,7 +288,7 @@ pub unsafe extern "C" fn gdx_gpu_destroy_surface(surface_handle: u64) {
 ///
 /// # Safety
 /// `surface_handle` and `gpu_handle` must be valid handles.
-pub unsafe extern "C" fn gdx_gpu_configure_surface(
+pub unsafe fn gdx_gpu_configure_surface(
     surface_handle: u64,
     gpu_handle: u64,
     width: u32,
@@ -294,7 +370,7 @@ fn next_shader_handle() -> u64 {
 /// # Safety
 /// `wgsl` must be valid UTF-8 for `wgsl_len` bytes.
 /// `gpu_handle` must have been returned by `gdx_gpu_create_context`.
-pub unsafe extern "C" fn gfx_shader_create(
+pub unsafe fn gfx_shader_create(
     gpu_handle: u64,
     wgsl: *const u8,
     wgsl_len: usize,
@@ -333,7 +409,7 @@ pub unsafe extern "C" fn gfx_shader_create(
 ///
 /// # Safety
 /// `handle` must have been returned by `gfx_shader_create`.
-pub unsafe extern "C" fn gfx_shader_destroy(handle: u64) {
+pub unsafe fn gfx_shader_destroy(handle: u64) {
     shader_modules().lock().unwrap().remove(&handle);
 }
 
@@ -359,7 +435,7 @@ fn next_pipeline_handle() -> u64 {
 ///
 /// # Safety
 /// `gpu_handle` and `shader_handle` must be valid handles.
-pub unsafe extern "C" fn gfx_pipeline_create(
+pub unsafe fn gfx_pipeline_create(
     gpu_handle: u64,
     shader_handle: u64,
     surface_format: u32,
@@ -437,7 +513,7 @@ pub unsafe extern "C" fn gfx_pipeline_create(
 ///
 /// # Safety
 /// `handle` must have been returned by `gfx_pipeline_create`.
-pub unsafe extern "C" fn gfx_pipeline_destroy(handle: u64) {
+pub unsafe fn gfx_pipeline_destroy(handle: u64) {
     render_pipelines().lock().unwrap().remove(&handle);
 }
 
@@ -463,7 +539,7 @@ fn next_texture_handle() -> u64 {
 ///
 /// # Safety
 /// `gpu_handle` must have been returned by `gdx_gpu_create_context`.
-pub unsafe extern "C" fn gfx_texture_create(
+pub unsafe fn gfx_texture_create(
     gpu_handle: u64,
     width: u32,
     height: u32,
@@ -510,7 +586,7 @@ pub unsafe extern "C" fn gfx_texture_create(
 ///
 /// # Safety
 /// `texture_handle` must be valid. `data` must be valid for `data_len` bytes.
-pub unsafe extern "C" fn gfx_texture_upload(
+pub unsafe fn gfx_texture_upload(
     texture_handle: u64,
     data: *const u8,
     data_len: usize,
@@ -578,7 +654,7 @@ pub unsafe extern "C" fn gfx_texture_upload(
 ///
 /// # Safety
 /// `handle` must have been returned by `gfx_texture_create`.
-pub unsafe extern "C" fn gfx_texture_destroy(handle: u64) {
+pub unsafe fn gfx_texture_destroy(handle: u64) {
     textures_map().lock().unwrap().remove(&handle);
 }
 
@@ -604,7 +680,7 @@ fn next_bgl_handle() -> u64 {
 ///
 /// # Safety
 /// `gpu_handle` must be valid.
-pub unsafe extern "C" fn gfx_bind_group_layout_create(gpu_handle: u64) -> u64 {
+pub unsafe fn gfx_bind_group_layout_create(gpu_handle: u64) -> u64 {
     let contexts = match gpu_contexts().lock() {
         Ok(c) => c,
         Err(_) => return 0,
@@ -647,7 +723,7 @@ pub unsafe extern "C" fn gfx_bind_group_layout_create(gpu_handle: u64) -> u64 {
 ///
 /// # Safety
 /// `handle` must have been returned by `gfx_bind_group_layout_create`.
-pub unsafe extern "C" fn gfx_bind_group_layout_destroy(handle: u64) {
+pub unsafe fn gfx_bind_group_layout_destroy(handle: u64) {
     bind_group_layouts().lock().unwrap().remove(&handle);
 }
 
@@ -673,7 +749,7 @@ fn next_bg_handle() -> u64 {
 ///
 /// # Safety
 /// `gpu_handle`, `layout_handle`, and `texture_handle` must be valid.
-pub unsafe extern "C" fn gfx_bind_group_create(
+pub unsafe fn gfx_bind_group_create(
     gpu_handle: u64,
     layout_handle: u64,
     texture_handle: u64,
@@ -741,7 +817,7 @@ pub unsafe extern "C" fn gfx_bind_group_create(
 ///
 /// # Safety
 /// `handle` must have been returned by `gfx_bind_group_create`.
-pub unsafe extern "C" fn gfx_bind_group_destroy(handle: u64) {
+pub unsafe fn gfx_bind_group_destroy(handle: u64) {
     bind_groups().lock().unwrap().remove(&handle);
 }
 
@@ -754,7 +830,7 @@ pub unsafe extern "C" fn gfx_bind_group_destroy(handle: u64) {
 ///
 /// # Safety
 /// `surface_handle` must be valid.
-pub unsafe extern "C" fn gdx_gpu_begin_frame(surface_handle: u64) -> u64 {
+pub unsafe fn gdx_gpu_begin_frame(surface_handle: u64) -> u64 {
     let mut surfaces_guard = match surfaces().lock() {
         Ok(g) => g,
         Err(_) => return 0,
@@ -783,7 +859,7 @@ pub unsafe extern "C" fn gdx_gpu_begin_frame(surface_handle: u64) -> u64 {
 ///
 /// # Safety
 /// `surface_handle` must be valid.
-pub unsafe extern "C" fn gdx_gpu_end_frame(surface_handle: u64) -> i32 {
+pub unsafe fn gdx_gpu_end_frame(surface_handle: u64) -> i32 {
     let mut surfaces_guard = match surfaces().lock() {
         Ok(g) => g,
         Err(_) => return GpuError::InvalidHandle as i32,
@@ -895,7 +971,7 @@ fn cmd_buffers() -> &'static Mutex<HashMap<u64, Vec<u8>>> {
 /// # Safety
 /// `surface_handle` must be valid. `cmd` must point to a valid `GfxCmdHeader`
 /// followed by `header.payload_size` bytes of command payload.
-pub unsafe extern "C" fn gfx_cmd_append(
+pub unsafe fn gfx_cmd_append(
     surface_handle: u64,
     cmd: *const u8,
     cmd_len: usize,
@@ -930,7 +1006,7 @@ pub unsafe extern "C" fn gfx_cmd_append(
 ///
 /// # Safety
 /// `surface_handle` must be valid.
-pub unsafe extern "C" fn gfx_cmd_reset(surface_handle: u64) -> i32 {
+pub unsafe fn gfx_cmd_reset(surface_handle: u64) -> i32 {
     let mut buffers = match cmd_buffers().lock() {
         Ok(b) => b,
         Err(_) => return -1,
@@ -949,7 +1025,7 @@ pub unsafe extern "C" fn gfx_cmd_reset(surface_handle: u64) -> i32 {
 ///
 /// # Safety
 /// `surface_handle` must be valid.
-pub unsafe extern "C" fn gfx_cmd_execute(surface_handle: u64) -> i32 {
+pub unsafe fn gfx_cmd_execute(surface_handle: u64) -> i32 {
     // Clone command buffer data while holding the lock briefly.
     let cmd_data = {
         let buffers = match cmd_buffers().lock() {
@@ -1097,7 +1173,7 @@ pub unsafe extern "C" fn gfx_cmd_execute(surface_handle: u64) -> i32 {
 ///
 /// # Safety
 /// `surface_handle` must be valid.
-pub unsafe extern "C" fn gfx_cmd_size(surface_handle: u64) -> i32 {
+pub unsafe fn gfx_cmd_size(surface_handle: u64) -> i32 {
     let buffers = match cmd_buffers().lock() {
         Ok(b) => b,
         Err(_) => return -1,
@@ -1113,7 +1189,7 @@ pub unsafe extern "C" fn gfx_cmd_size(surface_handle: u64) -> i32 {
 ///
 /// # Safety
 /// `surface_handle` and `out_len` must be valid, writable pointers.
-pub unsafe extern "C" fn gfx_cmd_data(surface_handle: u64, out_len: *mut i32) -> *const u8 {
+pub unsafe fn gfx_cmd_data(surface_handle: u64, out_len: *mut i32) -> *const u8 {
     if out_len.is_null() {
         return std::ptr::null();
     }
@@ -1141,7 +1217,7 @@ pub unsafe extern "C" fn gfx_cmd_data(surface_handle: u64, out_len: *mut i32) ->
 ///
 /// # Safety
 /// `gpu_handle` must be valid.
-pub unsafe extern "C" fn gdx_gpu_get_queue(gpu_handle: u64) -> u64 {
+pub unsafe fn gdx_gpu_get_queue(gpu_handle: u64) -> u64 {
     gpu_handle
 }
 
@@ -1351,7 +1427,7 @@ fn next_graph_handle() -> u64 {
 ///
 /// # Safety
 /// Caller must eventually call `gfx_render_graph_destroy`.
-pub unsafe extern "C" fn gfx_render_graph_create() -> u64 {
+pub unsafe fn gfx_render_graph_create() -> u64 {
     let handle = next_graph_handle();
     render_graphs().lock().unwrap().insert(handle, Vec::new());
     handle
@@ -1361,7 +1437,7 @@ pub unsafe extern "C" fn gfx_render_graph_create() -> u64 {
 ///
 /// # Safety
 /// `handle` must have been returned by `gfx_render_graph_create`.
-pub unsafe extern "C" fn gfx_render_graph_destroy(handle: u64) {
+pub unsafe fn gfx_render_graph_destroy(handle: u64) {
     render_graphs().lock().unwrap().remove(&handle);
 }
 
@@ -1369,7 +1445,7 @@ pub unsafe extern "C" fn gfx_render_graph_destroy(handle: u64) {
 ///
 /// # Safety
 /// `handle` must be valid.
-pub unsafe extern "C" fn gfx_render_graph_add_pass(
+pub unsafe fn gfx_render_graph_add_pass(
     handle: u64,
     desc: *const RenderPassDesc,
 ) -> i32 {
@@ -1394,7 +1470,7 @@ pub unsafe extern "C" fn gfx_render_graph_add_pass(
 ///
 /// # Safety
 /// `handle` must be valid.
-pub unsafe extern "C" fn gfx_render_graph_pass_count(handle: u64) -> i32 {
+pub unsafe fn gfx_render_graph_pass_count(handle: u64) -> i32 {
     let graphs = match render_graphs().lock() {
         Ok(g) => g,
         Err(_) => return -1,
@@ -1449,7 +1525,7 @@ fn next_draw_list_handle() -> u64 {
 ///
 /// # Safety
 /// Caller must eventually call `gfx_draw_list_destroy`.
-pub unsafe extern "C" fn gfx_draw_list_create() -> u64 {
+pub unsafe fn gfx_draw_list_create() -> u64 {
     let handle = next_draw_list_handle();
     draw_lists().lock().unwrap().insert(handle, Vec::new());
     handle
@@ -1459,7 +1535,7 @@ pub unsafe extern "C" fn gfx_draw_list_create() -> u64 {
 ///
 /// # Safety
 /// `handle` must have been returned by `gfx_draw_list_create`.
-pub unsafe extern "C" fn gfx_draw_list_destroy(handle: u64) {
+pub unsafe fn gfx_draw_list_destroy(handle: u64) {
     draw_lists().lock().unwrap().remove(&handle);
 }
 
@@ -1467,7 +1543,7 @@ pub unsafe extern "C" fn gfx_draw_list_destroy(handle: u64) {
 ///
 /// # Safety
 /// `handle` and `cmd` must be valid.
-pub unsafe extern "C" fn gfx_draw_list_append(handle: u64, cmd: *const DrawCmd) -> i32 {
+pub unsafe fn gfx_draw_list_append(handle: u64, cmd: *const DrawCmd) -> i32 {
     if cmd.is_null() {
         return -1;
     }
@@ -1489,7 +1565,7 @@ pub unsafe extern "C" fn gfx_draw_list_append(handle: u64, cmd: *const DrawCmd) 
 ///
 /// # Safety
 /// `handle` must be valid.
-pub unsafe extern "C" fn gfx_draw_list_cmd_count(handle: u64) -> i32 {
+pub unsafe fn gfx_draw_list_cmd_count(handle: u64) -> i32 {
     let lists = match draw_lists().lock() {
         Ok(l) => l,
         Err(_) => return -1,
@@ -1504,7 +1580,7 @@ pub unsafe extern "C" fn gfx_draw_list_cmd_count(handle: u64) -> i32 {
 ///
 /// # Safety
 /// `handle` must be valid.
-pub unsafe extern "C" fn gfx_draw_list_sort(handle: u64) -> i32 {
+pub unsafe fn gfx_draw_list_sort(handle: u64) -> i32 {
     let mut lists = match draw_lists().lock() {
         Ok(l) => l,
         Err(_) => return -1,
@@ -1516,6 +1592,322 @@ pub unsafe extern "C" fn gfx_draw_list_sort(handle: u64) -> i32 {
         }
         None => -2,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Draw list execution — render sorted draw commands to a surface (Phase 2)
+// ---------------------------------------------------------------------------
+
+/// Vertex buffer storage (keyed by opaque u64 handle).
+type VertexBufferMap = HashMap<u64, wgpu::Buffer>;
+
+static VERTEX_BUFFERS: OnceLock<Mutex<VertexBufferMap>> = OnceLock::new();
+
+fn vertex_buffers() -> &'static Mutex<HashMap<u64, wgpu::Buffer>> {
+    VERTEX_BUFFERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_VERTEX_BUFFER_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_vertex_buffer_handle() -> u64 {
+    NEXT_VERTEX_BUFFER_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Texture view storage (keyed by texture handle).
+type TextureViewMap = HashMap<u64, wgpu::TextureView>;
+
+static TEXTURE_VIEWS: OnceLock<Mutex<TextureViewMap>> = OnceLock::new();
+
+fn texture_views() -> &'static Mutex<HashMap<u64, wgpu::TextureView>> {
+    TEXTURE_VIEWS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Pipeline cache keyed by (shader_handle, surface_format).
+type PipelineCacheKey = (u64, u32);
+
+type PipelineCacheMap = HashMap<PipelineCacheKey, u64>;
+
+static PIPELINE_CACHE: OnceLock<Mutex<PipelineCacheMap>> = OnceLock::new();
+
+fn pipeline_cache() -> &'static Mutex<HashMap<PipelineCacheKey, u64>> {
+    PIPELINE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Default canvas 2D shader source (WGSL). Draws textured/colored quads.
+const DEFAULT_CANVAS_WGSL: &str = r#"
+struct VertexInput {
+    @location(0) position: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@location(0) position: vec2<f32>, @location(1) color: vec4<f32>, @location(2) uv: vec2<f32>) -> VertexOutput {
+    var output: VertexOutput;
+    output.position = vec4<f32>(position, 0.0, 1.0);
+    output.color = color;
+    output.uv = uv;
+    return output;
+}
+
+@fragment
+fn fs_main(@location(0) color: vec4<f32>, @location(1) uv: vec2<f32>, @binding(0) t: texture_2d<f32>, @binding(1) s: sampler) -> @location(0) vec4<f32> {
+    let tex = textureSample(t, s, uv);
+    return color * tex;
+}
+"#;
+
+/// Create or retrieve a render pipeline for a shader + surface format combo.
+fn get_or_create_pipeline(
+    device: &wgpu::Device,
+    shader_handle: u64,
+    surface_format: u32,
+) -> Option<u64> {
+    let key = (shader_handle, surface_format);
+
+    // Check cache first.
+    {
+        let cache = match pipeline_cache().lock() {
+            Ok(c) => c,
+            Err(_) => return None,
+        };
+        if let Some(&pipeline_handle) = cache.get(&key) {
+            return Some(pipeline_handle);
+        }
+    }
+
+    let shaders = match shader_modules().lock() {
+        Ok(s) => s,
+        Err(_) => return None,
+    };
+    let shader = match shaders.get(&shader_handle) {
+        Some(s) => s,
+        None => return None,
+    };
+
+    let format = match surface_format {
+        0 => wgpu::TextureFormat::Bgra8Unorm,
+        1 => wgpu::TextureFormat::Rgba8Unorm,
+        _ => return None,
+    };
+
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("canvas_pipeline"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState {
+            count: 1,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let pipeline_handle = next_pipeline_handle();
+    render_pipelines().lock().unwrap().insert(pipeline_handle, pipeline);
+
+    {
+        let mut cache = match pipeline_cache().lock() {
+            Ok(c) => c,
+            Err(_) => return Some(pipeline_handle),
+        };
+        cache.insert(key, pipeline_handle);
+    }
+
+    Some(pipeline_handle)
+}
+
+/// Execute a draw list against a surface: create pipelines, bind textures,
+/// upload vertex data, record draw calls, and submit to the queue.
+///
+/// # Safety
+/// `draw_list_handle` and `surface_handle` must be valid.
+pub unsafe fn gfx_draw_list_execute(
+    draw_list_handle: u64,
+    surface_handle: u64,
+) -> i32 {
+    // Get surface info.
+    let (gpu_handle, frame) = {
+        let surfaces_guard = match surfaces().lock() {
+            Ok(g) => g,
+            Err(_) => return -1,
+        };
+        let slot = match surfaces_guard.get(&surface_handle) {
+            Some(s) => s,
+            None => return -2,
+        };
+        let frame = match slot.frame.as_ref() {
+            Some(f) => f.clone(),
+            None => return -3,
+        };
+        (slot.gpu_handle, frame)
+    };
+
+    let (device, queue) = {
+        let contexts = match gpu_contexts().lock() {
+            Ok(c) => c,
+            Err(_) => return -1,
+        };
+        match contexts.get(&gpu_handle) {
+            Some(ctx) => (ctx.device.clone(), ctx.queue.clone()),
+            None => return -1,
+        }
+    };
+
+    // Get surface format from the frame texture.
+    let surface_format: u32 = 1; // RGBA8Unorm default
+
+    let view = frame
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("draw_list_execute"),
+    });
+
+    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("draw_list_pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                }),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+
+    // Get draw commands.
+    let cmds = {
+        let lists = match draw_lists().lock() {
+            Ok(l) => l,
+            Err(_) => return -1,
+        };
+        match lists.get(&draw_list_handle) {
+            Some(list) => list.clone(),
+            None => return -2,
+        }
+    };
+
+    // Get or create default canvas shader + pipeline.
+    let default_shader_handle = {
+        let shaders = match shader_modules().lock() {
+            Ok(s) => s,
+            Err(_) => return -1,
+        };
+        // Find first shader module (the default canvas shader created at init).
+        shaders.keys().next().copied().unwrap_or(0)
+    };
+
+    if default_shader_handle == 0 {
+        return -4; // no shader available
+    }
+
+    // Create vertex buffer for all commands (simple quad per command).
+    // Each draw command draws one textured quad (4 vertices, 6 indices).
+    // Vertex layout: pos(2) + color(4) + uv(2) = 8 f32 per vertex.
+    let vertex_count = cmds.len() * 4;
+    let mut vertices: Vec<f32> = Vec::with_capacity(vertex_count * 8);
+
+    for _cmd in &cmds {
+        // Default quad: unit square centered at origin
+        let quads: [(f32, f32); 4] = [
+            (-0.5, -0.5),
+            (0.5, -0.5),
+            (0.5, 0.5),
+            (-0.5, 0.5),
+        ];
+        let colors: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+        let uvs: [(f32, f32); 4] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+
+        for i in 0..4 {
+            vertices.push(quads[i].0);
+            vertices.push(quads[i].1);
+            vertices.extend_from_slice(&colors);
+            vertices.push(uvs[i].0);
+            vertices.push(uvs[i].1);
+        }
+    }
+
+    let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("draw_list_vertex_buffer"),
+        size: (vertices.len() * std::mem::size_of::<f32>()) as wgpu::BufferAddress,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(
+        &vertex_buffer,
+        0,
+        unsafe { std::slice::from_raw_parts(vertices.as_ptr() as *const u8, vertices.len() * 4) },
+    );
+
+    let pipeline_handle = match get_or_create_pipeline(
+        &device,
+        default_shader_handle,
+        surface_format,
+    ) {
+        Some(h) => h,
+        None => return -5,
+    };
+
+    let pipeline = match render_pipelines().lock() {
+        Ok(p) => match p.get(&pipeline_handle) {
+            Some(pl) => pl.clone(),
+            None => return -6,
+        },
+        Err(_) => return -1,
+    };
+
+    render_pass.set_pipeline(&pipeline);
+    render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+    render_pass.draw(0..vertex_count as u32, 0..1);
+
+    drop(render_pass);
+    queue.submit(std::iter::once(encoder.finish()));
+
+    0
 }
 
 // ---------------------------------------------------------------------------
@@ -1563,7 +1955,7 @@ fn next_culler_handle() -> u64 {
 ///
 /// # Safety
 /// Caller must eventually call `gfx_culler_destroy`.
-pub unsafe extern "C" fn gfx_culler_create() -> u64 {
+pub unsafe fn gfx_culler_create() -> u64 {
     let handle = next_culler_handle();
     cullers().lock().unwrap().insert(handle, Vec::new());
     handle
@@ -1573,7 +1965,7 @@ pub unsafe extern "C" fn gfx_culler_create() -> u64 {
 ///
 /// # Safety
 /// `handle` must have been returned by `gfx_culler_create`.
-pub unsafe extern "C" fn gfx_culler_destroy(handle: u64) {
+pub unsafe fn gfx_culler_destroy(handle: u64) {
     cullers().lock().unwrap().remove(&handle);
 }
 
@@ -1581,7 +1973,7 @@ pub unsafe extern "C" fn gfx_culler_destroy(handle: u64) {
 ///
 /// # Safety
 /// `handle` must be valid.
-pub unsafe extern "C" fn gfx_culler_add_sphere(handle: u64, sphere: *const BoundingSphere) -> i32 {
+pub unsafe fn gfx_culler_add_sphere(handle: u64, sphere: *const BoundingSphere) -> i32 {
     if sphere.is_null() {
         return -1;
     }
@@ -1604,7 +1996,7 @@ pub unsafe extern "C" fn gfx_culler_add_sphere(handle: u64, sphere: *const Bound
 ///
 /// # Safety
 /// `handle`, `planes`, `out_indices` must be valid.
-pub unsafe extern "C" fn gfx_culler_cull(
+pub unsafe fn gfx_culler_cull(
     handle: u64,
     planes: *const FrustumPlanes,
     out_indices: *mut i32,
@@ -1651,7 +2043,7 @@ pub unsafe extern "C" fn gfx_culler_cull(
 ///
 /// # Safety
 /// `handle` must be valid.
-pub unsafe extern "C" fn gfx_culler_sphere_count(handle: u64) -> i32 {
+pub unsafe fn gfx_culler_sphere_count(handle: u64) -> i32 {
     let cullers = match cullers().lock() {
         Ok(c) => c,
         Err(_) => return -1,

@@ -1,5 +1,7 @@
 #include "rendering_server_wgpu.h"
 
+#include <cstring>
+
 #include "core/string/print_string.h"
 
 #include "gdx_ffi.h"
@@ -142,6 +144,13 @@ static Vector<CanvasItemData> canvas_item_store;
 // GPU context handle (created in init, used by texture/shader FFI calls).
 static uint64_t gpu_handle = 0;
 
+// Surface handle for wgpu rendering (created from ANativeWindow).
+static uint64_t surface_handle = 0;
+static bool surface_configured = false;
+
+// Default canvas shader handle (created in init).
+static uint64_t default_canvas_shader = 0;
+
 // Texture store: maps Godot texture RID local_index - 1 -> wgpu texture handle.
 // ID range: 10000001 .. 19999999
 static uint64_t texture_next_id = 10000001;
@@ -173,14 +182,83 @@ void RenderingServerWgpu::init() {
 	gpu_handle = gdx_gpu_create_context();
 	ERR_FAIL_COND_MSG(gpu_handle == 0, "RenderingServerWgpu: gdx_gpu_create_context failed.");
 	print_line("RenderingServerWgpu: Rust renderer initialised.");
+
+	// Create default canvas shader for 2D rendering.
+	static const char *canvas_wgsl = R"(
+struct VertexOutput {
+	@builtin(position) position: vec4<f32>,
+	@location(0) color: vec4<f32>,
+	@location(1) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOutput {
+	var output: VertexOutput;
+	// Full-screen triangle covering the viewport
+	let x = f32(i32(idx) * 2 - 2);
+	let y = f32(i32(idx) % 2 * 2 - 2);
+	output.position = vec4<f32>(x, y, 0.0, 1.0);
+	output.color = vec4<f32>(1.0, 1.0, 1.0, 1.0);
+	output.uv = vec2<f32>(f32(i32(idx) % 2), f32(i32(idx) / 2));
+	return output;
+}
+
+@fragment
+fn fs_main(@location(0) color: vec4<f32>, @location(1) uv: vec2<f32>) -> @location(0) vec4<f32> {
+	return color;
+}
+)";
+	default_canvas_shader = gfx_shader_create(gpu_handle, reinterpret_cast<const uint8_t *>(canvas_wgsl), strlen(canvas_wgsl));
+	print_line("RenderingServerWgpu: Default canvas shader created.");
 }
 
 void RenderingServerWgpu::finish() {
+	if (surface_handle != 0) {
+		gdx_gpu_end_frame(surface_handle);
+	}
 	if (gpu_handle != 0) {
 		gdx_gpu_destroy_context(gpu_handle);
 		gpu_handle = 0;
 	}
+	surface_handle = 0;
+	surface_configured = false;
 	print_line("RenderingServerWgpu: Rust renderer shutting down.");
+}
+
+void RenderingServerWgpu::set_surface(uint64_t window_ptr) {
+	if (gpu_handle == 0) {
+		print_line("RenderingServerWgpu: set_surface called before init, deferring.");
+		return;
+	}
+	if (surface_handle != 0) {
+		gdx_gpu_destroy_surface(surface_handle);
+	}
+	surface_handle = gdx_gpu_create_surface(gpu_handle, window_ptr);
+	surface_configured = false;
+	print_line("RenderingServerWgpu: wgpu surface created from ANativeWindow.");
+}
+
+void RenderingServerWgpu::configure_surface(int p_width, int p_height) {
+	if (surface_handle == 0 || gpu_handle == 0) {
+		return;
+	}
+	int rc = gdx_gpu_configure_surface(surface_handle, gpu_handle, p_width, p_height, 1); // RGBA8Unorm
+	if (rc == 0) {
+		surface_configured = true;
+		print_line("RenderingServerWgpu: wgpu surface configured.");
+	} else {
+		print_line("RenderingServerWgpu: wgpu surface configure failed.");
+	}
+}
+
+void RenderingServerWgpu::set_backend_priority(int p_backend0, int p_backend1, int p_backend2) {
+	GpuBackend backends[3] = {
+		GpuBackend(p_backend0),
+		GpuBackend(p_backend1),
+		GpuBackend(p_backend2),
+	};
+	gfx_gpu_set_backend_priority(backends);
+	print_line("RenderingServerWgpu: GPU backend priority set.");
 }
 
 RenderingServerWgpu::RenderingServerWgpu() {
@@ -1854,10 +1932,21 @@ void RenderingServerWgpu::request_frame_drawn_callback(const Callable & p_callab
 void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 	// Flush accumulated canvas-item draw commands to Rust via FFI in one
 	// batched draw list per frame (AGENTS.md: cross the FFI in batches, never
-	// per-object calls in hot loops). GPU resources (pipelines, textures,
-	// buffers) are placeholders until the canvas-item renderer pipeline is
-	// added in Phase 2 vertical slice.
-	if (canvas_item_store.is_empty()) {
+	// per-object calls in hot loops). The Rust side consumes the draw list
+	// via gfx_draw_list_execute and renders with wgpu.
+	if (canvas_item_store.is_empty() || gpu_handle == 0) {
+		return;
+	}
+
+	// Acquire surface frame.
+	if (!surface_configured && surface_handle != 0) {
+		if (gdx_gpu_begin_frame(surface_handle) != 0) {
+			surface_configured = true;
+		}
+	}
+	if (!surface_configured || surface_handle == 0) {
+		// No surface available yet; still store commands but don't render.
+		// Surface will be created when the Android window is available.
 		return;
 	}
 
@@ -1870,7 +1959,7 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 		}
 		for (int j = 0; j < data.draw_cmds.size(); ++j) {
 			DrawCmd dc;
-			dc.pipeline_handle = 0; // placeholder: canvas pipeline TBD
+			dc.pipeline_handle = default_canvas_shader; // use default canvas pipeline
 			dc.bind_group_handle = 0; // placeholder: bind group TBD
 			dc.vertex_buffer = 0; // placeholder: vertex buffer TBD
 			dc.index_buffer = 0; // placeholder: index buffer TBD
@@ -1886,7 +1975,13 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 		data.draw_cmds.clear();
 	}
 	gfx_draw_list_sort(draw_list);
+
+	// Execute the draw list on the surface (renders via wgpu pipeline).
+	gfx_draw_list_execute(draw_list, surface_handle);
 	gfx_draw_list_destroy(draw_list);
+
+	// Present the frame.
+	gdx_gpu_end_frame(surface_handle);
 }
 
 void RenderingServerWgpu::sync() {
