@@ -103,7 +103,8 @@ static inline CanvasItemData &canvas_item_data(RID p_item) {
     if (idx >= canvas_item_store.size()) {
         canvas_item_store.resize(idx + 1);
     }
-    return canvas_item_store[idx];
+    // Vector::operator[] is const-only in Godot 4.1; use ptrw() for write access.
+    return canvas_item_store.ptrw()[idx];
 }
 
 void RenderingServerWgpu::init() {
@@ -1666,13 +1667,14 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 		return;
 	}
 
+	CanvasItemData *store = canvas_item_store.ptrw();
 	uint64_t draw_list = gfx_draw_list_create();
 	for (int i = 0; i < canvas_item_store.size(); ++i) {
-		const CanvasItemData &data = canvas_item_store[i];
+		CanvasItemData &data = store[i];
 		if (!data.visible || data.draw_cmds.is_empty()) {
 			continue;
 		}
-		for (const CanvasItemDrawCmd &cmd : data.draw_cmds) {
+		for (int j = 0; j < data.draw_cmds.size(); ++j) {
 			DrawCmd dc;
 			dc.pipeline_handle = 0; // placeholder: canvas pipeline TBD
 			dc.bind_group_handle = 0; // placeholder: bind group TBD
@@ -1687,7 +1689,7 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 			gfx_draw_list_append(draw_list, &dc);
 		}
 		// Clear per-frame commands after submission.
-		canvas_item_store[i].draw_cmds.clear();
+		data.draw_cmds.clear();
 	}
 	gfx_draw_list_sort(draw_list);
 	gfx_draw_list_destroy(draw_list);
