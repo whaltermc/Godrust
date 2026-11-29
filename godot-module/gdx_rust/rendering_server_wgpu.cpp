@@ -1,6 +1,7 @@
 #include "rendering_server_wgpu.h"
 
 #include <cstring>
+#include <unordered_map>
 
 #include "core/string/print_string.h"
 
@@ -151,15 +152,24 @@ static bool surface_configured = false;
 // Default canvas shader handle (created in init).
 static uint64_t default_canvas_shader = 0;
 
-// Texture store: maps Godot texture RID local_index - 1 -> wgpu texture handle.
-// ID range: 10000001 .. 19999999
-static uint64_t texture_next_id = 10000001;
-static Vector<uint64_t> texture_store;
+// Texture store: maps Godot texture RID local_index -> wgpu texture handle.
+// Uses HashMap to avoid large sparse Vector allocations.
+static HashMap<uint32_t, uint64_t> texture_store;
 
-// Shader store: maps Godot shader RID local_index - 1 -> wgpu shader handle.
-// ID range: 20000001 .. 29999999
-static uint64_t shader_next_id = 20000001;
-static Vector<uint64_t> shader_store;
+// Shader store: maps Godot shader RID local_index -> wgpu shader handle.
+static HashMap<uint32_t, uint64_t> shader_store;
+
+// Next ID allocators (per-type, start at 1; Godot manages separate index spaces).
+static uint64_t texture_next_id = 1;
+static uint64_t shader_next_id = 1;
+
+// Resource type tags for free() dispatch.
+enum ResourceType : uint8_t {
+    RES_CANVAS_ITEM = 0,
+    RES_TEXTURE = 1,
+    RES_SHADER = 2,
+};
+static HashMap<uint32_t, ResourceType> resource_types;
 
 static inline CanvasItemData &canvas_item_data(RID p_item) {
     if (!p_item.is_valid()) {
@@ -275,7 +285,7 @@ RID RenderingServerWgpu::texture_2d_create(const Ref<Image> & p_image) {
 		return RID();
 	}
 
-	uint64_t rid = texture_next_id++;
+	uint32_t local_idx = (uint32_t)texture_next_id++;
 
 	int width = p_image->get_width();
 	int height = p_image->get_height();
@@ -286,10 +296,10 @@ RID RenderingServerWgpu::texture_2d_create(const Ref<Image> & p_image) {
 		gfx_texture_upload(tex_handle, data.ptrw(), data.size());
 	}
 
-	texture_store.resize((int)rid);
-	texture_store.ptrw()[(int)(rid - 1)] = tex_handle;
+	texture_store[local_idx] = tex_handle;
+	resource_types[local_idx] = RES_TEXTURE;
 
-	return RID::from_uint64(rid);
+	return RID::from_uint64(local_idx);
 }
 
 RID RenderingServerWgpu::texture_2d_layered_create(const Vector<Ref<Image>> & p_layers, RenderingServer::TextureLayeredType  p_layered_type) {
@@ -374,13 +384,52 @@ uint64_t RenderingServerWgpu::texture_get_native_handle(RID  p_texture, bool  p_
 }
 
 RID RenderingServerWgpu::shader_create() {
-	uint64_t rid = shader_next_id++;
-	shader_store.resize((int)rid);
-	shader_store.ptrw()[(int)(rid - 1)] = 0; // placeholder: WGSL shader created in Phase 3
-	return RID::from_uint64(rid);
+	uint32_t local_idx = (uint32_t)shader_next_id++;
+	shader_store[local_idx] = 0; // placeholder: WGSL shader created in Phase 3
+	resource_types[local_idx] = RES_SHADER;
+	return RID::from_uint64(local_idx);
 }
 
 void RenderingServerWgpu::shader_set_code(RID  p_shader, const String & p_code) {
+	if (p_code.is_empty()) {
+		return;
+	}
+
+	uint32_t local_idx = p_shader.get_local_index();
+	if (local_idx == 0 || !shader_store.has(local_idx)) {
+		return;
+	}
+
+	// Convert Godot shader source (GLSL/Vulkan-flavoured from ShaderCompiler) to WGSL.
+	const CharString &utf8 = p_code.utf8();
+	uintptr_t wgsl_len = 0;
+	uint8_t *wgsl_ptr = nullptr;
+	const uint8_t *src_ptr = reinterpret_cast<const uint8_t *>(utf8.get_data());
+	const uint8_t *ver_ptr = reinterpret_cast<const uint8_t *>("4.1.4");
+	int rc = gfx_shader_convert(
+		src_ptr,
+		(uintptr_t)utf8.length(),
+		0u,
+		ver_ptr,
+		5u,
+		&wgsl_ptr,
+		&wgsl_len
+	);
+	if (rc != 0 || wgsl_ptr == nullptr) {
+		print_line("RenderingServerWgpu: gfx_shader_convert failed for shader.");
+		return;
+	}
+
+	// Create wgpu shader module from WGSL.
+	uint64_t shader_handle = gfx_shader_create(gpu_handle, wgsl_ptr, wgsl_len);
+	gfx_shader_buffer_free(wgsl_ptr, wgsl_len);
+
+	if (shader_handle != 0) {
+		shader_store[local_idx] = shader_handle;
+		print_line("RenderingServerWgpu: Shader module created from WGSL.");
+	} else {
+		print_line("RenderingServerWgpu: gfx_shader_create failed.");
+	}
 }
 
 void RenderingServerWgpu::shader_set_path_hint(RID  p_shader, const String & p_path) {
@@ -1464,7 +1513,9 @@ void RenderingServerWgpu::canvas_texture_set_texture_repeat(RID  p_canvas_textur
 }
 
 RID RenderingServerWgpu::canvas_item_create() {
-	return RID::from_uint64(canvas_item_next_id++);
+	RID rid = RID::from_uint64(canvas_item_next_id++);
+	resource_types[rid.get_local_index()] = RES_CANVAS_ITEM;
+	return rid;
 }
 
 void RenderingServerWgpu::canvas_item_set_parent(RID  p_item, RID  p_parent) {
@@ -1897,32 +1948,47 @@ void RenderingServerWgpu::global_shader_parameters_clear() {
 }
 
 void RenderingServerWgpu::free(RID  p_rid) {
-	uint64_t id = p_rid.get_local_index();
-	if (id < 10000000) {
-		// Canvas item: clear draw commands.
-		if (id >= 1 && id - 1 < (uint64_t)canvas_item_store.size()) {
-			canvas_item_store.ptrw()[(int)(id - 1)].draw_cmds.clear();
-		}
-	} else if (id < 20000000) {
-		// Texture: destroy wgpu texture.
-		uint32_t idx = (uint32_t)(id - 10000000);
-		if (idx < (uint32_t)texture_store.size()) {
-			uint64_t *tex_store = texture_store.ptrw();
-			if (tex_store[idx] != 0) {
-				gfx_texture_destroy(tex_store[idx]);
-				tex_store[idx] = 0;
+	uint32_t local_idx = p_rid.get_local_index();
+	ResourceType type = RES_CANVAS_ITEM;
+	if (resource_types.has(local_idx)) {
+		type = resource_types[local_idx];
+	}
+
+	switch (type) {
+		case RES_CANVAS_ITEM: {
+			// Canvas item: clear draw commands.
+			if (local_idx >= 1 && local_idx - 1 < (uint32_t)canvas_item_store.size()) {
+				canvas_item_store.ptrw()[(int)(local_idx - 1)].draw_cmds.clear();
 			}
+			break;
 		}
-	} else {
-		// Shader: destroy wgpu shader module.
-		uint32_t idx = (uint32_t)(id - 20000000);
-		if (idx < (uint32_t)shader_store.size()) {
-			uint64_t *shader_store_ptr = shader_store.ptrw();
-			if (shader_store_ptr[idx] != 0) {
-				gfx_shader_destroy(shader_store_ptr[idx]);
-				shader_store_ptr[idx] = 0;
+		case RES_TEXTURE: {
+			// Texture: destroy wgpu texture.
+			if (texture_store.has(local_idx)) {
+				uint64_t tex_handle = texture_store[local_idx];
+				if (tex_handle != 0) {
+					gfx_texture_destroy(tex_handle);
+					texture_store[local_idx] = 0;
+				}
 			}
+			break;
 		}
+		case RES_SHADER: {
+			// Shader: destroy wgpu shader module.
+			if (shader_store.has(local_idx)) {
+				uint64_t shader_handle = shader_store[local_idx];
+				if (shader_handle != 0) {
+					gfx_shader_destroy(shader_handle);
+					shader_store[local_idx] = 0;
+				}
+			}
+			break;
+		}
+	}
+
+	// Remove type tag.
+	if (resource_types.has(local_idx)) {
+		resource_types.remove(resource_types.find(local_idx));
 	}
 }
 

@@ -61,8 +61,8 @@
 | texture_2d_set_detect_3d_callback | Rust texture | Phase 2 | stubbed |
 | texture_2d_replace | Rust texture | Phase 2 | stubbed |
 | free | Rust resource cleanup | Phase 2 | implemented (destroys textures/shaders, clears canvas commands) |
-| shader_create | Rust shader | Phase 3 | implemented (placeholder handle, ID range 20000001-29999999) |
-| shader_set_code | Rust shader (GLSL->WGSL) | Phase 3 | stubbed |
+| shader_create | Rust shader | Phase 3 | implemented (valid RID, WGSL shader created in shader_set_code) |
+| shader_set_code | Rust shader (GLSL->WGSL) | Phase 3 | implemented (calls gfx_shader_convert + gfx_shader_create FFI, vertex stage; fragment stage TBD) |
 | shader_set_stage_count | Rust shader | Phase 3 | stubbed |
 | set_boot_image | Rust boot image | Phase 2 | stubbed |
 | set_frame_profiling_enabled | Rust profiling | Phase 2 | stubbed |
@@ -73,20 +73,28 @@
 # draw() FFI path
 
 `draw()` flushes accumulated canvas-item draw commands to Rust via `gfx_draw_list_*`
-FFI (batched `DrawCmd` PODs, one draw list per frame). GPU resources
-(pipelines, textures, vertex/index buffers) are placeholders until the
-canvas-item renderer pipeline is added in Phase 2 vertical slice.
+FFI (batched `DrawCmd` PODs, one draw list per frame). The draw list is executed
+via `gfx_draw_list_execute()` which creates a wgpu render pipeline, uploads vertex
+data, records draw calls, and submits to the queue. `begin_frame()`/`end_frame()`
+handle surface acquire/present.
+
+GPU resources (pipelines, textures, vertex/index buffers) are created on-demand
+via pipeline cache keyed by (shader_handle, surface_format). A default full-screen
+triangle canvas shader is compiled at init().
 
 # Why stubs remain
 
 Remaining stubs need Rust-side FFI consumers that don't exist yet:
 
-1. **Texture updates** (`texture_2d_update`, `texture_2d_set_flags`, etc.) — need
+1. **Fragment shader stage** — `shader_set_code` currently passes stage 0 (vertex)
+   only. Godot calls `shader_set_code` per-stage in Phase 3; the C++ side needs
+   to route vertex vs fragment code to separate `gfx_shader_convert` calls.
+2. **Texture updates** (`texture_2d_update`, `texture_2d_set_flags`, etc.) — need
    `gfx_texture_upload` calls and format conversion from Godot `Image::Format`.
-2. **Shader code** (`shader_set_code`) — Godot shader language → WGSL conversion
-   happens in `gdx_shader` (Phase 3), no C++-side consumer yet.
-3. **Profiling/callbacks** — need Rust-side implementation.
-4. **3D features** (instances, lights, materials, meshes, etc.) — not Phase 2
+3. **Shader code** (`shader_set_stage_count`) — Godot shader language → WGSL
+   conversion happens in `gdx_shader` (Phase 3), no C++-side consumer yet.
+4. **Profiling/callbacks** — need Rust-side implementation.
+5. **3D features** (instances, lights, materials, meshes, etc.) — not Phase 2
    scope; no 3D renderer in Rust yet.
 
 To eliminate a stub, implement the Rust-side FFI consumer, then remove the C++
