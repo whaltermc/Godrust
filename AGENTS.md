@@ -20,7 +20,7 @@ Heavy subsystems are rewritten in Rust. Rendering is wgpu only. Existing games m
 - Setup: `./scripts/bootstrap.sh`
 - Rust only: `cd rust && cargo test --workspace`
 - Header: `./scripts/gen-header.sh`
-- Full Android build: `./scripts/build-android.sh` (env: `ARCH=arm64|arm32|x86_64`, `TARGET=template_release|template_debug`, `EXTRA_SCONS_ARGS=...`)
+- Full Android build: `./scripts/build-android.sh` (env: `ARCH=arm64|x86_64`, `TARGET=template_release|template_debug`, `EXTRA_SCONS_ARGS=...`)
 
 ## Rules
 - Read the 4.1.4 source before editing a subsystem. Do not invent Godot internals; cite file paths in your notes.

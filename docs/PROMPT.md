@@ -10,7 +10,7 @@ GOALS
 3. Rewrite PCK parsing, file indexing, encryption, resource loading and decoding in Rust.
 4. Convert game shaders (.gdshader, VisualShader, built-in material shaders) to WGSL automatically at load time.
 5. Rebuild every other measured hot spot in Rust (see Phase 5).
-6. Ship as Android export templates (arm64-v8a primary, optional armeabi-v7a and x86_64 for emulators).
+6. Ship as Android export templates (arm64-v8a primary, x86_64 for emulators).
 
 SCOPE
 - In: Android export templates (`template_release`, `template_debug`), engine runtime, renderer, loaders, decoders, physics, navigation, audio mixer, text shaping, core hot paths.

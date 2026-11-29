@@ -21,7 +21,7 @@ grep -qxF 'modules/gdx_rust' .git/info/exclude 2>/dev/null || echo 'modules/gdx_
 mkdir -p "$ROOT/build"
 git rev-parse HEAD > "$ROOT/build/GODOT_BASE_COMMIT"
 
-rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android || true
+rustup target add aarch64-linux-android x86_64-linux-android || true
 
 # Make gradlew executable
 chmod +x "$GODOT_DIR/platform/android/java/gradlew"
