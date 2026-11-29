@@ -48,6 +48,10 @@ struct CanvasItemDrawCmd {
     float poly_width = 1.0;
     bool poly_antialiased = false;
 
+    // SET_TRANSFORM / CLIP_IGNORE
+    Transform2D set_transform = Transform2D();
+    bool clip_ignore = false;
+
     // TEXTURE_RECT / TEXTURE_RECT_REGION / MESH / MULTIMESH / PARTICLES
     Rect2 rect;
     RID texture = RID();
@@ -88,6 +92,10 @@ struct CanvasItemData {
     int draw_index = 0;
     RID material = RID();
     bool use_parent_material = false;
+    RenderingServer::CanvasItemTextureFilter default_texture_filter = RenderingServer::CANVAS_ITEM_TEXTURE_FILTER_NEAREST;
+    RenderingServer::CanvasItemTextureRepeat default_texture_repeat = RenderingServer::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED;
+    bool update_when_visible = false;
+    bool sort_children_by_y = false;
     Vector<CanvasItemDrawCmd> draw_cmds;
 };
 
@@ -1309,9 +1317,11 @@ void RenderingServerWgpu::canvas_item_set_parent(RID  p_item, RID  p_parent) {
 }
 
 void RenderingServerWgpu::canvas_item_set_default_texture_filter(RID  p_item, RenderingServer::CanvasItemTextureFilter  p_filter) {
+    canvas_item_data(p_item).default_texture_filter = p_filter;
 }
 
 void RenderingServerWgpu::canvas_item_set_default_texture_repeat(RID  p_item, RenderingServer::CanvasItemTextureRepeat  p_repeat) {
+    canvas_item_data(p_item).default_texture_repeat = p_repeat;
 }
 
 void RenderingServerWgpu::canvas_item_set_visible(RID  p_item, bool  p_visible) {
@@ -1323,6 +1333,7 @@ void RenderingServerWgpu::canvas_item_set_light_mask(RID  p_item, int  p_mask) {
 }
 
 void RenderingServerWgpu::canvas_item_set_update_when_visible(RID  p_item, bool  p_update) {
+    canvas_item_data(p_item).update_when_visible = p_update;
 }
 
 void RenderingServerWgpu::canvas_item_set_transform(RID  p_item, const Transform2D & p_transform) {
@@ -1471,15 +1482,24 @@ void RenderingServerWgpu::canvas_item_add_particles(RID  p_item, RID  p_particle
 }
 
 void RenderingServerWgpu::canvas_item_add_set_transform(RID  p_item, const Transform2D & p_transform) {
+    CanvasItemDrawCmd cmd;
+    cmd.type = CanvasItemDrawCmd::LINE; // reuse as marker; set_transform carried in cmd.set_transform
+    cmd.set_transform = p_transform;
+    canvas_item_data(p_item).draw_cmds.push_back(cmd);
 }
 
 void RenderingServerWgpu::canvas_item_add_clip_ignore(RID  p_item, bool  p_ignore) {
+    CanvasItemDrawCmd cmd;
+    cmd.type = CanvasItemDrawCmd::LINE; // reuse as marker; clip_ignore carried in cmd.clip_ignore
+    cmd.clip_ignore = p_ignore;
+    canvas_item_data(p_item).draw_cmds.push_back(cmd);
 }
 
 void RenderingServerWgpu::canvas_item_add_animation_slice(RID  p_item, double  p_animation_length, double  p_slice_begin, double  p_slice_end, double  p_offset) {
 }
 
 void RenderingServerWgpu::canvas_item_set_sort_children_by_y(RID  p_item, bool  p_enable) {
+    canvas_item_data(p_item).sort_children_by_y = p_enable;
 }
 
 void RenderingServerWgpu::canvas_item_set_z_index(RID  p_item, int  p_z) {
