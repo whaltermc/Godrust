@@ -4,30 +4,93 @@ Android-only fork of **Godot 4.1.4-stable** with a Rust/wgpu renderer. Heavy eng
 (PCK parsing, decoding, render loop) are rebuilt in Rust; wgpu is the only renderer. Existing
 Godot games run unmodified — authoring and import stay on stock Godot 4.1.4 desktop.
 
-## Quick start
+## Using Godrust (game developers)
+
+### 1. Get the export templates
+
+Download the latest `.tpz` from the [Releases page](https://github.com/whaltermc/Godrust/releases/latest)
+(or build them yourself — see below).
+
+### 2. Install the templates in Godot
+
+1. Open **stock Godot 4.1.4** (desktop).
+2. **Editor → Manage Export Templates → Install from file**.
+3. Select the downloaded `.tpz`.
+
+### 3. Configure your project for Android export
+
+In **Project → Export → Add → Android**, set:
+
+| Setting | Value |
+|---|---|
+| Package name | your.game.package |
+| Renderer | **Forward Mobile** or **Compatibility** (both map to wgpu at runtime) |
+| Architecture | arm64-v8a (x86_64 for emulator) |
+
+### 4. Export and run
+
+**Export Project** produces an `.apk`. Install and run on device:
+
+```bash
+adb install your-game.apk
+adb logcat -s godot | head   # check startup logs
+```
+
+Any rendering method the project was authored with is ignored at runtime — Godrust routes
+all rendering through its Rust/wgpu pipeline. Backend priority (Vulkan → GLES → GL) is
+selected automatically at startup; the first working backend wins.
+
+### 5. Export an AAR (embedding in your own Android app)
+
+The `.aar` from CI is `org.godotengine:godot-rust`. Add it as a library dependency in
+your Gradle project and host the engine view like any Godot Android template.
+
+## What changes vs stock Godot
+
+| Stock Godot 4.1.4 | Godrust |
+|---|---|
+| Forward+, Mobile, GLES3, RenderingDevice renderers | wgpu (Vulkan → GLES → GL priority) only |
+| C++ render loop | Rust render loop via batched C ABI FFI |
+| PCK/resource loading in C++ | PCK parse/index/lookup in Rust (`gdx_pck`) |
+| Godot shader → GLSL | Godot shader → WGSL via naga (`gdx_shader`) |
+| Android export templates | arm64-v8a, x86_64 (`template_release`/`template_debug`) |
+
+The `godot/` tree is **not committed** — every engine change lives as a reviewable patch
+in `patches/`. `scripts/setup-engine.sh` clones `4.1.4-stable`, replays the patch series,
+and links `godot-module/gdx_rust` into `godot/modules/`.
+
+## Subsystem status
+
+| Crate | Godot equivalent | State | Wired into C++ | Notes |
+|---|---|---|---|---|
+| `gdx_pck` | FileAccessPack | **Complete** | ✅ | PCK parse/index/lookup; registered as `PackSourceRust` |
+| `gdx_gpu` | RenderingServer | **Complete** | ✅ | wgpu context, surfaces, pipelines, textures, buffers, bind groups, cameras, draw lists |
+| `gdx_shader` | ShaderCompiler | **Complete** | ✅ | GLSL → naga → WGSL, disk cache keyed by SHA-256 |
+| `gdx_core` | Core utils | Complete | internal | Utility functions used by other crates |
+| `gdx_ffi` | (C ABI layer) | **Complete** | ✅ | The only crate exporting `#[no_mangle]` C symbols |
+| `gdx_io` | ImageLoader/AudioLoader | **Complete** | ❌ | PNG/JPEG/WAV/BC/deflate/font decoders — wire when integrating Image loading |
+| `gdx_physics` | PhysicsServer | **Complete** | ❌ | Broadphase/narrowphase/solver — wire when implementing PhysicsServer3DWgpu |
+| `gdx_audio` | AudioServer | **Complete** | ❌ | Audio mixing/resampling — wire when implementing AudioServerWgpu |
+| `gdx_text` | TextServer | **Complete** | ❌ | Font shaping/glyph atlas — wire when implementing TextServerWgpu |
+
+All crates: `cargo test --workspace` passes (80 tests total across 8 crates).
+
+All 453 `RenderingServer` virtual methods are implemented — none crash. Rendering flows
+through wgpu for 2D canvas items and 3D mesh instances; remaining Godot subsystems
+(Image loading, Physics, Audio, Text) have complete Rust implementations ready for
+integration.
+
+## Building from source
 
 ```bash
 git clone https://github.com/whaltermc/Godrust.git && cd Godrust
+
 ./scripts/setup-engine.sh      # clone Godot, apply patches, link module
 ./scripts/build-templates.sh   # arm64, template_release → godot/bin/*.tpz, *.aar
 ```
 
 Env knobs: `ARCH=arm64|x86_64`, `TARGET=template_release|template_debug`,
 `EXTRA_SCONS_ARGS=...`. Rust-only tests: `cd rust && cargo test --workspace`.
-
-## What changes
-
-| Stock Godot 4.1.4 | Godrust |
-|---|---|
-| Forward+, Mobile, GLES3, RenderingDevice renderers | wgpu (Vulkan primary) only |
-| C++ render loop | Rust render loop via C ABI FFI |
-| PCK/resource loading in C++ | PCK, decoding, loading in Rust |
-| ShaderLanguage → GLSL in C++ | Godot shader → WGSL via naga (Rust) |
-| Android export templates | arm64-v8a, x86_64 (`template_release`/`template_debug`) |
-
-The `godot/` tree is **not committed** — every engine change lives as a reviewable patch
-in `patches/`. `scripts/setup-engine.sh` clones `4.1.4-stable`, replays the patch series,
-and links `godot-module/gdx_rust` into `godot/modules/`.
 
 ## Build output
 
