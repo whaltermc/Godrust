@@ -1,4 +1,4 @@
-# Stubbed RenderingServer methods
+# RenderingServer implementation status
 
 | Method | Reason | Phase to implement | Status |
 |---|---|---|---|
@@ -95,7 +95,7 @@
 | mesh_get_surface | Rust mesh | Phase 3 | implemented (returns empty SurfaceData) |
 | get_maximum_viewport_size | Rust viewport | Phase 2 | implemented (returns 4096x4096) |
 
-# draw() FFI path
+## draw() FFI path
 
 `draw()` flushes accumulated canvas-item draw commands to Rust via `gfx_draw_list_*`
 FFI (batched `DrawCmd` PODs, one draw list per frame). The draw list is executed
@@ -108,28 +108,22 @@ via pipeline cache keyed by (shader_handle, surface_format). A default full-scre
 triangle canvas shader is compiled at init(). Camera uniform buffers (view +
 projection matrices) are bound to each draw call.
 
-# Why stubs remain
+## Why stubs remain
 
 All methods that exist in the Godot 4.1.4 RenderingServer API are implemented.
 The few remaining rows above document methods that **do not exist** in Godot 4.1.4's
 RenderingServer header — they cannot be called by Godot and cannot be implemented.
 
-# gdx_io integration
+## gdx_io integration
 
 BC-compressed textures (desktop S3TC: DXT1/BC1, DXT3/BC2, DXT5/BC3) are unsupported
 on mobile GPUs. `texture_2d_create` and `texture_2d_update` transcode them to RGBA8
 via `gdx_io_bc_decode` (Rust) before GPU upload. All other formats are converted to
 RGBA8 via Godot's Image conversion, then uploaded.
 
-# Rust subsystems ready for server-class integration
+## Removed Rust subsystems
 
-These crates are complete and tested on the Rust side, with FFI declared in
-`gdx_ffi.h`, but their Godot server classes are not yet implemented:
-
-- **gdx_io** — PNG/JPEG/WAV/deflate/font decoders (BC decode now wired into textures)
-- **gdx_physics** — physics worlds, navmesh, BVH, avoidance (30 exports)
-- **gdx_audio** — audio buffer/channel mixing (13 exports)
-- **gdx_text** — font shaping, glyph rasterization, atlas (12 exports)
-
-Wiring these requires implementing `PhysicsServer3D` (247 virtuals), an
-`AudioServer` replacement, and a `TextServer` interface — tracked for Phase 5.
+`gdx_physics`, `gdx_audio` and `gdx_text` were complete and tested on the Rust side
+but never wired: Godot's stock GodotPhysics3D, AudioServer (OpenSL driver) and
+TextServerAdvanced work unmodified in this fork, so no replacement was justified.
+They were removed from the workspace in favor of the stock servers.

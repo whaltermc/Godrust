@@ -39,13 +39,18 @@ fi
 echo "Changed files:"
 cat "$CHANGED_FILES"
 
-# Generate patch series
+# Remove stale patches first: the series is regenerated from scratch so that
+# removed/renamed files never leave orphaned patches behind (stale patches
+# with colliding numbers corrupt `git apply patches/*.patch` in CI).
+rm -f "$PATCHES_DIR"/*.patch
+
+# Generate patch series (--binary so modified icons/images apply cleanly)
 patch_num=1
 while IFS= read -r file; do
     [ -z "$file" ] && continue
     patch_file="$PATCHES_DIR/$(printf "%04d" $patch_num)-$(echo "$file" | sed 's|/|_|g').patch"
     echo "Generating $patch_file..."
-    git diff "$BASE_COMMIT" -- "$file" > "$patch_file"
+    git diff --binary "$BASE_COMMIT" -- "$file" > "$patch_file"
     patch_num=$((patch_num + 1))
 done < "$CHANGED_FILES"
 

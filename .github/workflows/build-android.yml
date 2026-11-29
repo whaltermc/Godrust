@@ -18,11 +18,11 @@ jobs:
       matrix:
         arch: [arm64, x86_64]
         target: [template_release]
+    env:
+      SCONS_CACHE: ~/.scons-cache
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -36,11 +36,6 @@ jobs:
           java-version: '17'
           cache: 'gradle'
 
-      - name: Set JAVA_HOME for Gradle
-        run: echo "JAVA_HOME=${JAVA_HOME}" >> $GITHUB_ENV
-        env:
-          JAVA_HOME: ${{ env.JAVA_HOME }}
-
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
@@ -48,17 +43,40 @@ jobs:
           accept-android-sdk-licenses: true
           packages: platform-tools platforms;android-33 build-tools;34.0.0
 
-      - name: Cache cargo
+      - name: Install SCons
+        run: pip install scons
+
+      - name: Install Rust targets
+        run: rustup target add aarch64-linux-android x86_64-linux-android
+
+      - name: Cache SCons build objects
+        uses: actions/cache@v4
+        with:
+          path: ~/.scons-cache
+          key: ${{ runner.os }}-scons-${{ matrix.arch }}-${{ matrix.target }}-${{ hashFiles('patches/*.patch', 'godot-module/**') }}
+          restore-keys: |
+            ${{ runner.os }}-scons-${{ matrix.arch }}-${{ matrix.target }}-
+            ${{ runner.os }}-scons-${{ matrix.arch }}-
+
+      - name: Cache cargo registry
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/bin
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
+
+      - name: Cache cargo build
+        uses: actions/cache@v4
+        with:
+          path: rust/target
+          key: ${{ runner.os }}-cargo-build-${{ hashFiles('rust/Cargo.lock') }}-${{ matrix.arch }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-build-${{ hashFiles('rust/Cargo.lock') }}-
+            ${{ runner.os }}-cargo-build-
 
       - name: Cache gradle
         uses: actions/cache@v4
@@ -70,26 +88,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
 
-      - name: Install SCons
-        run: |
-          pip install scons
-
-      - name: Install Rust targets
-        run: |
-          rustup target add aarch64-linux-android x86_64-linux-android
-
       - name: Setup Godot source (clone 4.1.4-stable + apply patches)
         run: |
           chmod +x scripts/ci-setup-engine.sh
           ./scripts/ci-setup-engine.sh
-
-      - name: Cache cargo build
-        uses: actions/cache@v4
-        with:
-          path: rust/target
-          key: ${{ runner.os }}-cargo-build-${{ hashFiles('rust/Cargo.lock') }}-${{ matrix.arch }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-build-${{ hashFiles('rust/Cargo.lock') }}-
 
       - name: Build Rust library
         run: |
@@ -109,18 +111,19 @@ jobs:
         run: |
           scons platform=android arch="${{ matrix.arch }}" target="${{ matrix.target }}" -j$(nproc)
 
-      - name: Make gradlew executable
-        run: chmod +x godot/platform/android/java/gradlew
-
       - name: Generate Godot Templates
         env:
           ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
           ANDROID_NDK_ROOT: ${{ env.ANDROID_NDK_HOME }}
           ANDROID_SDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}
-          JAVA_HOME: ${{ env.JAVA_HOME }}
         run: |
           cd godot/platform/android/java
-          ./gradlew generateGodotTemplates --no-daemon -Dorg.gradle.java.home="$JAVA_HOME" --build-cache --stacktrace
+          ./gradlew generateGodotTemplates --no-daemon --build-cache --stacktrace
+
+      - name: Package TPZ bundle
+        run: |
+          chmod +x scripts/package-tpz.sh
+          ARCH="${{ matrix.arch }}" TARGET="${{ matrix.target }}" ./scripts/package-tpz.sh
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -153,19 +156,19 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: Godrust Android Templates ${{ github.ref_name }}
           body: |
-            Android export templates for **Godrust ${{ github.ref_name }}** (Godot 4.1.4-stable base, wgpu renderer).
+            Android export templates for Godrust ${{ github.ref_name }} (Godot 4.1.4-stable base, wgpu renderer).
 
             | File | Purpose |
             |------|---------|
             | `*.tpz` | Export template bundle — install via Godot's template manager |
             | `*.aar` | Prebuilt Android library (org.godotengine:godot-rust) |
 
-            Supported ABIs: arm64-v8a, x86_64. See [README](${{ github.repository }}#readme) for build instructions.
+            Supported ABIs: arm64-v8a, x86_64. See the README for build instructions.
           draft: false
           prerelease: false
           generate_release_notes: true
 
-      - name: Publish rolling "latest" release (master builds)
+      - name: Publish rolling latest release (master builds)
         if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
@@ -176,13 +179,13 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Godrust Android Templates (latest)
           body: |
-            Rolling build of **Godrust** Android export templates from `master`.
+            Rolling build of Godrust Android export templates from master.
 
             - Commit: `${{ github.sha }}`
             - Built: ${{ github.event.head_commit.timestamp || github.run_id }}
 
             These templates are overwritten on every successful master build.
-            For stable, versioned downloads use the [tagged releases](https://github.com/${{ github.repository }}/releases).
+            For stable, versioned downloads use the tagged releases.
 
             | File | Purpose |
             |------|---------|

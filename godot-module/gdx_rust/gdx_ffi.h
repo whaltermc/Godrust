@@ -83,139 +83,6 @@ typedef struct BoundingSphere {
 typedef struct FrustumPlanes {
   float planes[6][4];
 } FrustumPlanes;
-
-/**
- * A pathfinding result waypoint (POD).
- */
-typedef struct NavPathPoint {
-  float x;
-  float y;
-  float z;
-} NavPathPoint;
-
-/**
- * An axis-aligned bounding box (POD).
- */
-typedef struct Aabb {
-  float min_x;
-  float min_y;
-  float min_z;
-  float max_x;
-  float max_y;
-  float max_z;
-} Aabb;
-
-/**
- * A ray cast hit (POD).
- */
-typedef struct RayHit {
-  uint64_t payload;
-  float t;
-  float normal_x;
-  float normal_y;
-  float normal_z;
-} RayHit;
-
-/**
- * Body creation descriptor (POD). mass <= 0 means static.
- */
-typedef struct BodyDesc {
-  uint32_t shape;
-  float px;
-  float py;
-  float pz;
-  float vx;
-  float vy;
-  float vz;
-  float radius;
-  float plane_d;
-  float mass;
-  float restitution;
-  float friction;
-} BodyDesc;
-
-/**
- * Body state after a step (POD).
- */
-typedef struct BodyState {
-  float px;
-  float py;
-  float pz;
-  float vx;
-  float vy;
-  float vz;
-} BodyState;
-
-/**
- * 2D transform (POD), matching Godot's Transform2D column layout:
- * x-axis (a, b), y-axis (c, d), origin (tx, ty).
- */
-typedef struct Xform2D {
-  float a;
-  float b;
-  float c;
-  float d;
-  float tx;
-  float ty;
-} Xform2D;
-
-/**
- * Audio channel state (POD).
- */
-typedef struct AudioChannelState {
-  float volume;
-  float pan;
-  float pitch;
-  uint32_t looping;
-  uint32_t playing;
-} AudioChannelState;
-
-/**
- * A single shaped glyph (POD).
- */
-typedef struct ShapedGlyph {
-  uint32_t glyph_id;
-  uint32_t cluster;
-  float x_advance;
-  float y_advance;
-  float x_offset;
-  float y_offset;
-} ShapedGlyph;
-
-/**
- * Placement of a rasterized glyph bitmap (POD).
- */
-typedef struct GlyphBitmapInfo {
-  uint32_t width;
-  uint32_t height;
-  int32_t left;
-  int32_t top;
-} GlyphBitmapInfo;
-
-/**
- * Scaled font metrics (POD), in pixels.
- */
-typedef struct FontMetrics {
-  float ascent;
-  float descent;
-  float line_gap;
-  float units_per_em;
-} FontMetrics;
-
-/**
- * A glyph packed into the glyph atlas (POD). UVs are normalized [0, 1].
- */
-typedef struct AtlasGlyph {
-  float u0;
-  float v0;
-  float u1;
-  float v1;
-  uint32_t width;
-  uint32_t height;
-  int32_t left;
-  int32_t top;
-} AtlasGlyph;
-
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -926,554 +793,68 @@ int32_t gfx_culler_cull(uint64_t handle, const struct FrustumPlanes *planes, int
  */
 int32_t gfx_culler_sphere_count(uint64_t handle);
 
-/**
- * Create a new navmesh.
- *
- * # Safety
- * Caller must eventually call `gfx_navmesh_destroy`.
- */
-uint64_t gfx_navmesh_create(void);
 
-/**
- * Destroy a navmesh.
- *
- * # Safety
- * `handle` must have been returned by `gfx_navmesh_create`.
- */
-void gfx_navmesh_destroy(uint64_t handle);
 
-/**
- * Add a vertex to a navmesh. Returns the vertex index.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_navmesh_add_vertex(uint64_t handle, float x, float y, float z);
 
-/**
- * Add a polygon to a navmesh. Returns the polygon index.
- *
- * # Safety
- * `handle` must be valid. `vertex_indices` must be valid for `vertex_count` elements.
- */
-int32_t gfx_navmesh_add_polygon(uint64_t handle,
-                                const uint32_t *vertex_indices,
-                                uint32_t vertex_count);
 
-/**
- * Add an adjacency edge between two polygons.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_navmesh_add_adjacency(uint64_t handle,
-                                  uint32_t poly_a,
-                                  uint32_t poly_b,
-                                  uint32_t va,
-                                  uint32_t vb);
 
-/**
- * Find a path from `start_polygon` to `end_polygon` using A*.
- *
- * # Safety
- * `handle`, `out_waypoints` must be valid.
- */
-int32_t gfx_navmesh_find_path(uint64_t handle,
-                              uint32_t start_polygon,
-                              uint32_t end_polygon,
-                              struct NavPathPoint *out_waypoints,
-                              int32_t max_waypoints);
 
-/**
- * Clear all polygons and vertices from a navmesh (reset).
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_navmesh_clear(uint64_t handle);
 
-/**
- * Get polygon count in a navmesh (validity check).
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_navmesh_polygon_count(uint64_t handle);
 
-/**
- * Create a BVH broadphase.
- *
- * # Safety
- * Caller must eventually call `gfx_bvh_destroy`.
- */
-uint64_t gfx_bvh_create(void);
 
-/**
- * Destroy a BVH broadphase.
- *
- * # Safety
- * `handle` must have been returned by `gfx_bvh_create`.
- */
-void gfx_bvh_destroy(uint64_t handle);
 
-/**
- * Insert an AABB with a user payload. Returns proxy id or negative error.
- *
- * # Safety
- * `aabb` must be a valid readable pointer.
- */
-int32_t gfx_bvh_insert(uint64_t handle, const struct Aabb *aabb, uint64_t payload);
 
-/**
- * Remove a proxy id previously returned by `gfx_bvh_insert`.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_bvh_remove(uint64_t handle, uint32_t proxy_id);
 
-/**
- * Query all payloads whose AABB intersects `aabb`.
- *
- * # Safety
- * `aabb` must be valid; `out_payloads` must be valid for `max` entries.
- */
-int32_t gfx_bvh_query_aabb(uint64_t handle,
-                           const struct Aabb *aabb,
-                           uint64_t *out_payloads,
-                           uint32_t max);
 
-/**
- * Ray cast against the BVH. Returns 1 and fills `out_hit` on hit, 0 on miss.
- *
- * # Safety
- * `out_hit` must be a valid writable pointer.
- */
-int32_t gfx_bvh_ray_cast(uint64_t handle,
-                         float ox,
-                         float oy,
-                         float oz,
-                         float dx,
-                         float dy,
-                         float dz,
-                         float max_dist,
-                         struct RayHit *out_hit);
 
-/**
- * Number of leaves (inserted AABBs) in the BVH.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_bvh_leaf_count(uint64_t handle);
 
-/**
- * Create a physics world.
- *
- * # Safety
- * Caller must eventually call `gfx_pworld_destroy`.
- */
-uint64_t gfx_pworld_create(void);
 
-/**
- * Destroy a physics world.
- *
- * # Safety
- * `handle` must have been returned by `gfx_pworld_create`.
- */
-void gfx_pworld_destroy(uint64_t handle);
 
-/**
- * Set world gravity (default (0, -9.8, 0)).
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_pworld_set_gravity(uint64_t handle, float x, float y, float z);
 
-/**
- * Add a body to the world. Returns body index or negative error.
- *
- * # Safety
- * `desc` must be a valid readable pointer.
- */
-int32_t gfx_pworld_add_body(uint64_t handle, const struct BodyDesc *desc);
 
-/**
- * Step the world: integrate gravity, detect contacts, solve impulses.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_pworld_step(uint64_t handle, float dt, uint32_t iterations);
 
-/**
- * Read a body's state (position + velocity).
- *
- * # Safety
- * `out` must be a valid writable pointer.
- */
-int32_t gfx_pworld_get_body(uint64_t handle, int32_t body_id, struct BodyState *out);
 
-/**
- * Number of bodies in the world.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_pworld_body_count(uint64_t handle);
 
-/**
- * Create a crowd-avoidance manager.
- *
- * # Safety
- * Caller must eventually call `gfx_nav_avoid_destroy`.
- */
-uint64_t gfx_nav_avoid_create(void);
 
-/**
- * Destroy a crowd-avoidance manager.
- *
- * # Safety
- * `handle` must have been returned by `gfx_nav_avoid_create`.
- */
-void gfx_nav_avoid_destroy(uint64_t handle);
 
-/**
- * Add an agent at (x, y) with collision radius and speed cap.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_nav_avoid_add_agent(uint64_t handle, float x, float y, float radius, float max_speed);
 
-/**
- * Set an agent's preferred velocity (from navmesh path steering).
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_nav_avoid_set_pref(uint64_t handle, int32_t agent_id, float vx, float vy);
 
-/**
- * Set an agent's position (after the caller integrates movement).
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_nav_avoid_set_pos(uint64_t handle, int32_t agent_id, float x, float y);
 
-/**
- * Compute avoidance velocities for all agents against a horizon (seconds).
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_nav_avoid_compute(uint64_t handle, float horizon);
 
-/**
- * Read an agent's avoidance velocity.
- *
- * # Safety
- * `out_vx` and `out_vy` must be valid writable pointers.
- */
-int32_t gfx_nav_avoid_get_velocity(uint64_t handle, int32_t agent_id, float *out_vx, float *out_vy);
 
-/**
- * Number of agents in the manager.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_nav_avoid_agent_count(uint64_t handle);
 
-/**
- * Create a Scene2D graph.
- *
- * # Safety
- * Caller must eventually call `gfx_scene2d_destroy`.
- */
-uint64_t gfx_scene2d_create(void);
 
-/**
- * Destroy a Scene2D graph.
- *
- * # Safety
- * `handle` must have been returned by `gfx_scene2d_create`.
- */
-void gfx_scene2d_destroy(uint64_t handle);
 
-/**
- * Add a node under `parent` (-1 for the scene root).
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_scene2d_add_node(uint64_t handle, int32_t parent);
 
-/**
- * Remove a node and its descendants.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_scene2d_remove_node(uint64_t handle, int32_t node);
 
-/**
- * Set a node's local transform and mark it dirty.
- *
- * # Safety
- * `xf` must be a valid readable pointer.
- */
-int32_t gfx_scene2d_set_local(uint64_t handle, int32_t node, const struct Xform2D *xf);
 
-/**
- * Read a node's global (world) transform.
- *
- * # Safety
- * `out` must be a valid writable pointer.
- */
-int32_t gfx_scene2d_get_global(uint64_t handle, int32_t node, struct Xform2D *out);
 
-/**
- * Propagate all dirty local transforms to globals. Returns nodes updated.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_scene2d_propagate(uint64_t handle);
 
-/**
- * Number of live nodes in the scene.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_scene2d_node_count(uint64_t handle);
 
-/**
- * Create an audio buffer with the given sample data (interleaved float32).
- *
- * # Safety
- * `data` must be valid for `sample_count * channels` floats.
- */
-uint64_t gfx_audio_buffer_create(uint32_t sample_rate,
-                                 uint32_t channels,
-                                 const float *data,
-                                 uint32_t sample_count);
 
-/**
- * Destroy an audio buffer.
- *
- * # Safety
- * `handle` must have been returned by `gfx_audio_buffer_create`.
- */
-void gfx_audio_buffer_destroy(uint64_t handle);
 
-/**
- * Get buffer info: sample_rate, channels, sample_count.
- *
- * # Safety
- * `handle` must be valid. Output pointers must be valid.
- */
-int32_t gfx_audio_buffer_info(uint64_t handle,
-                              uint32_t *out_sample_rate,
-                              uint32_t *out_channels,
-                              uint32_t *out_sample_count);
 
-/**
- * Create an audio channel.
- *
- * # Safety
- * Caller must eventually call `gfx_audio_channel_destroy`.
- */
-uint64_t gfx_audio_channel_create(void);
 
-/**
- * Destroy an audio channel.
- *
- * # Safety
- * `handle` must have been returned by `gfx_audio_channel_create`.
- */
-void gfx_audio_channel_destroy(uint64_t handle);
 
-/**
- * Bind a buffer to a channel.
- *
- * # Safety
- * `channel_handle` and `buffer_handle` must be valid.
- */
-int32_t gfx_audio_channel_bind(uint64_t channel_handle, uint64_t buffer_handle);
 
-/**
- * Set channel volume (0.0 to 1.0+).
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_audio_channel_set_volume(uint64_t handle, float volume);
 
-/**
- * Set channel pan (-1.0 left to 1.0 right).
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_audio_channel_set_pan(uint64_t handle, float pan);
 
-/**
- * Set channel pitch (1.0 = normal speed).
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_audio_channel_set_pitch(uint64_t handle, float pitch);
 
-/**
- * Set channel looping.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_audio_channel_set_looping(uint64_t handle, uint32_t looping);
 
-/**
- * Set channel playing state.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_audio_channel_set_playing(uint64_t handle, uint32_t playing);
 
-/**
- * Get channel state.
- *
- * # Safety
- * `handle` must be valid. `out_state` must be a valid writable pointer.
- */
-int32_t gfx_audio_channel_get_state(uint64_t handle, struct AudioChannelState *out_state);
 
-/**
- * Mix audio from all playing channels into `out_buffer` (interleaved float32 stereo).
- * `out_buffer` must hold `frame_count * 2` floats.
- * Returns the number of frames written.
- *
- * # Safety
- * `out_buffer` must be valid for `frame_count * 2` floats.
- */
-int32_t gfx_audio_channel_mix(float *out_buffer, uint32_t frame_count);
 
-/**
- * Load a font from memory. Returns a handle, or 0 if unusable.
- *
- * # Safety
- * `data` must be valid for `len` bytes.
- */
-uint64_t gfx_text_font_create(const uint8_t *data, uintptr_t len);
 
-/**
- * Destroy a font handle.
- *
- * # Safety
- * `handle` must have been returned by `gfx_text_font_create`.
- */
-void gfx_text_font_destroy(uint64_t handle);
 
-/**
- * Shape a UTF-8 string at the given pixel size.
- *
- * # Safety
- * `utf8` must be valid for `len` bytes; `out_glyphs` must be valid for
- * `max_glyphs` entries.
- */
-int32_t gfx_text_shape(uint64_t handle,
-                       const uint8_t *utf8,
-                       uintptr_t len,
-                       float px_size,
-                       struct ShapedGlyph *out_glyphs,
-                       uint32_t max_glyphs);
 
-/**
- * Rasterize one glyph as an 8-bit alpha bitmap.
- *
- * # Safety
- * `out_bitmap` must be valid for `max_len` bytes; `out_info` must be valid.
- */
-int32_t gfx_text_glyph_rasterize(uint64_t handle,
-                                 uint32_t glyph_id,
-                                 float px_size,
-                                 uint8_t *out_bitmap,
-                                 uintptr_t max_len,
-                                 struct GlyphBitmapInfo *out_info);
 
-/**
- * Get scaled font metrics.
- *
- * # Safety
- * `out_metrics` must be a valid writable pointer.
- */
-int32_t gfx_text_font_metrics(uint64_t handle, float px_size, struct FontMetrics *out_metrics);
 
-/**
- * Create a glyph atlas (8-bit alpha, width x height). Returns 0 on failure.
- *
- * # Safety
- * Caller must eventually call `gfx_text_atlas_destroy`.
- */
-uint64_t gfx_text_atlas_create(uint32_t width, uint32_t height);
 
-/**
- * Destroy a glyph atlas.
- *
- * # Safety
- * `handle` must have been returned by `gfx_text_atlas_create`.
- */
-void gfx_text_atlas_destroy(uint64_t handle);
 
-/**
- * Reset an atlas to empty. Returns 0 on success.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_text_atlas_clear(uint64_t handle);
 
-/**
- * Get (rasterizing on first use) a glyph in the atlas.
- * Returns 1 if newly rasterized, 0 if cached, negative on error.
- *
- * # Safety
- * `out_glyph` must be a valid writable pointer.
- */
-int32_t gfx_text_atlas_get_glyph(uint64_t atlas_handle,
-                                 uint64_t font_handle,
-                                 uint32_t glyph_id,
-                                 float px_size,
-                                 struct AtlasGlyph *out_glyph);
 
-/**
- * Copy the atlas pixel data out (8-bit alpha). Returns bytes written.
- *
- * # Safety
- * `out_data` must be valid for `max_len` bytes.
- */
-int32_t gfx_text_atlas_data(uint64_t handle, uint8_t *out_data, uintptr_t max_len);
 
-/**
- * Get atlas dimensions; returns 1 if dirty, 0 if clean, negative on error.
- *
- * # Safety
- * `out_width` and `out_height` must be valid writable pointers.
- */
-int32_t gfx_text_atlas_state(uint64_t handle, uint32_t *out_width, uint32_t *out_height);
 
-/**
- * Clear the dirty flag after uploading the atlas texture.
- *
- * # Safety
- * `handle` must be valid.
- */
-int32_t gfx_text_atlas_mark_clean(uint64_t handle);
 
 /**
  * Create a camera.

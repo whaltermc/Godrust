@@ -8,9 +8,11 @@
   - `gdx_io`: compression, texture/audio/font decoders, async loading
   - `gdx_gpu`: wgpu renderer, render graph, culling, draw lists
   - `gdx_shader`: GLSL to naga to WGSL, pipeline and disk cache
-  - `gdx_physics`: broadphase/narrowphase/solver, navigation
-  - `gdx_audio`: mixer, resampling, effects
   - `gdx_ffi`: the only crate exporting the C ABI; staticlib
+
+Physics, audio and text shaping use Godot's stock servers (GodotPhysics3D, AudioServer
+with the OpenSL driver, TextServerAdvanced) — they work unmodified in this fork. Rust
+replacements were evaluated and removed: no measured gain justified the port cost.
 - `godot-module/gdx_rust`: registers `RenderingServerWgpu`, PCK hooks and other server replacements; calls into `gdx_ffi`.
 
 ## Data flow (render)

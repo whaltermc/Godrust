@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
   "gdx_core", "gdx_pck", "gdx_io", "gdx_gpu",
-  "gdx_shader", "gdx_physics", "gdx_audio", "gdx_text", "gdx_ffi",
+  "gdx_shader", "gdx_ffi",
 ]
 
 [workspace.package]

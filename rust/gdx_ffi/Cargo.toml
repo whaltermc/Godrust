@@ -12,7 +12,4 @@ gdx_pck = { path = "../gdx_pck" }
 gdx_io = { path = "../gdx_io" }
 gdx_gpu = { path = "../gdx_gpu" }
 gdx_shader = { path = "../gdx_shader" }
-gdx_physics = { path = "../gdx_physics" }
-gdx_audio = { path = "../gdx_audio" }
-gdx_text = { path = "../gdx_text" }
 gdx_core = { path = "../gdx_core" }

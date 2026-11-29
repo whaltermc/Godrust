@@ -1,4 +1,4 @@
-# AGENTS.md
+# Agent rules
 
 ## Project
 Android-only fork of Godot **4.1.4-stable** (git tag `4.1.4-stable`, checked out in `./godot`, branch `rust-android`).

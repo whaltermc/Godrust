@@ -1,9 +1,0 @@
-[package]
-name = "gdx_text"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
-[dependencies]
-rustybuzz = "=0.20.1"
-swash = "=0.2.10"

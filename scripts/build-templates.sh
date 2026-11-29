@@ -47,4 +47,8 @@ echo "== Godot ($ARCH, $TARGET) =="
 echo "== Gradle templates =="
 ( cd "$ROOT/godot/platform/android/java" && JAVA_HOME="/data/data/com.termux/files/usr/lib/jvm/java-17-openjdk" ./gradlew generateGodotTemplates --no-daemon )
 
+# --- Package .tpz bundle ---
+echo "== Package TPZ =="
+ARCH="$ARCH" TARGET="$TARGET" "$ROOT/scripts/package-tpz.sh"
+
 echo "Done. Templates are in godot/bin/"
