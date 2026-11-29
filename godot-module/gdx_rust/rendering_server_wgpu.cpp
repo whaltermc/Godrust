@@ -11,6 +11,93 @@ static const uint32_t GDX_EXPECTED_ABI = 1;
 // side once the canvas-item FFI is added; for now this is the handle layer.
 static uint64_t canvas_item_next_id = 1;
 
+// ---------------------------------------------------------------------------
+// Canvas item data store
+//
+// Properties set via canvas_item_set_* are stored here. Draw commands issued
+// via canvas_item_add_* are appended to draw_cmds each frame and flushed to
+// Rust via FFI once the canvas-item FFI is added (Phase 2 vertical slice).
+// ---------------------------------------------------------------------------
+struct CanvasItemDrawCmd {
+    enum Type : uint8_t {
+        LINE,
+        TEXTURE_RECT,
+        TEXTURE_RECT_REGION,
+        RECT,
+        CIRCLE,
+        PRIMITIVE,
+        POLYGON,
+        MESH,
+        MULTIMESH,
+        PARTICLES,
+    };
+    Type type = LINE;
+
+    // LINE
+    Point2 line_from;
+    Point2 line_to;
+    Color line_color = Color(1, 1, 1, 1);
+    float line_width = 1.0;
+    bool line_antialiased = false;
+
+    // TEXTURE_RECT / TEXTURE_RECT_REGION / MESH / MULTIMESH / PARTICLES
+    Rect2 rect;
+    RID texture = RID();
+    bool tile = false;
+    Color color = Color(1, 1, 1, 1);
+    bool transpose = false;
+    Rect2 src_rect;
+
+    // RECT
+    Color rect_color = Color(1, 1, 1, 1);
+
+    // CIRCLE
+    Point2 circle_pos;
+    float circle_radius = 0.0;
+
+    // PRIMITIVE / POLYGON
+    Vector<Point2> points;
+    Vector<Color> colors;
+    Vector<Point2> uvs;
+    RID primitive_texture = RID();
+};
+
+struct CanvasItemData {
+    RID parent = RID();
+    Transform2D transform = Transform2D();
+    Color modulate = Color(1, 1, 1, 1);
+    Color self_modulate = Color(1, 1, 1, 1);
+    bool visible = true;
+    uint32_t light_mask = 1;
+    uint32_t visibility_layer = 1;
+    bool clip = false;
+    bool distance_field_mode = false;
+    Rect2 custom_rect;
+    bool custom_rect_enabled = false;
+    bool draw_behind_parent = false;
+    int z_index = 0;
+    bool z_relative = false;
+    int draw_index = 0;
+    RID material = RID();
+    bool use_parent_material = false;
+    Vector<CanvasItemDrawCmd> draw_cmds;
+};
+
+// Indexed by RID local_index - 1 (IDs start at 1).
+static Vector<CanvasItemData> canvas_item_store;
+
+static inline CanvasItemData &canvas_item_data(RID p_item) {
+    if (!p_item.is_valid()) {
+        static CanvasItemData dummy;
+        return dummy;
+    }
+    uint32_t idx = p_item.get_local_index() - 1;
+    if (idx >= canvas_item_store.size()) {
+        canvas_item_store.resize(idx + 1);
+    }
+    return canvas_item_store[idx];
+}
+
 void RenderingServerWgpu::init() {
 	ERR_FAIL_COND_MSG(GDX_EXPECTED_ABI != gdx_abi_version(),
 			"RenderingServerWgpu: Rust/C++ ABI version mismatch.");
@@ -1209,6 +1296,7 @@ RID RenderingServerWgpu::canvas_item_create() {
 }
 
 void RenderingServerWgpu::canvas_item_set_parent(RID  p_item, RID  p_parent) {
+    canvas_item_data(p_item).parent = p_parent;
 }
 
 void RenderingServerWgpu::canvas_item_set_default_texture_filter(RID  p_item, RenderingServer::CanvasItemTextureFilter  p_filter) {
@@ -1218,39 +1306,59 @@ void RenderingServerWgpu::canvas_item_set_default_texture_repeat(RID  p_item, Re
 }
 
 void RenderingServerWgpu::canvas_item_set_visible(RID  p_item, bool  p_visible) {
+    canvas_item_data(p_item).visible = p_visible;
 }
 
 void RenderingServerWgpu::canvas_item_set_light_mask(RID  p_item, int  p_mask) {
+    canvas_item_data(p_item).light_mask = (uint32_t)p_mask;
 }
 
 void RenderingServerWgpu::canvas_item_set_update_when_visible(RID  p_item, bool  p_update) {
 }
 
 void RenderingServerWgpu::canvas_item_set_transform(RID  p_item, const Transform2D & p_transform) {
+    canvas_item_data(p_item).transform = p_transform;
 }
 
 void RenderingServerWgpu::canvas_item_set_clip(RID  p_item, bool  p_clip) {
+    canvas_item_data(p_item).clip = p_clip;
 }
 
 void RenderingServerWgpu::canvas_item_set_distance_field_mode(RID  p_item, bool  p_enable) {
+    canvas_item_data(p_item).distance_field_mode = p_enable;
 }
 
 void RenderingServerWgpu::canvas_item_set_custom_rect(RID  p_item, bool  p_custom_rect, const Rect2 & p_rect) {
+    CanvasItemData &data = canvas_item_data(p_item);
+    data.custom_rect_enabled = p_custom_rect;
+    data.custom_rect = p_rect;
 }
 
 void RenderingServerWgpu::canvas_item_set_modulate(RID  p_item, const Color & p_color) {
+    canvas_item_data(p_item).modulate = p_color;
 }
 
 void RenderingServerWgpu::canvas_item_set_self_modulate(RID  p_item, const Color & p_color) {
+    canvas_item_data(p_item).self_modulate = p_color;
 }
 
 void RenderingServerWgpu::canvas_item_set_visibility_layer(RID  p_item, uint32_t  p_visibility_layer) {
+    canvas_item_data(p_item).visibility_layer = p_visibility_layer;
 }
 
 void RenderingServerWgpu::canvas_item_set_draw_behind_parent(RID  p_item, bool  p_enable) {
+    canvas_item_data(p_item).draw_behind_parent = p_enable;
 }
 
 void RenderingServerWgpu::canvas_item_add_line(RID  p_item, const Point2 & p_from, const Point2 & p_to, const Color & p_color, float  p_width, bool  p_antialiased) {
+    CanvasItemDrawCmd cmd;
+    cmd.type = CanvasItemDrawCmd::LINE;
+    cmd.line_from = p_from;
+    cmd.line_to = p_to;
+    cmd.line_color = p_color;
+    cmd.line_width = p_width;
+    cmd.line_antialiased = p_antialiased;
+    canvas_item_data(p_item).draw_cmds.push_back(cmd);
 }
 
 void RenderingServerWgpu::canvas_item_add_polyline(RID  p_item, const Vector<Point2> & p_points, const Vector<Color> & p_colors, float  p_width, bool  p_antialiased) {
@@ -1260,15 +1368,42 @@ void RenderingServerWgpu::canvas_item_add_multiline(RID  p_item, const Vector<Po
 }
 
 void RenderingServerWgpu::canvas_item_add_rect(RID  p_item, const Rect2 & p_rect, const Color & p_color) {
+    CanvasItemDrawCmd cmd;
+    cmd.type = CanvasItemDrawCmd::RECT;
+    cmd.rect = p_rect;
+    cmd.rect_color = p_color;
+    canvas_item_data(p_item).draw_cmds.push_back(cmd);
 }
 
 void RenderingServerWgpu::canvas_item_add_circle(RID  p_item, const Point2 & p_pos, float  p_radius, const Color & p_color) {
+    CanvasItemDrawCmd cmd;
+    cmd.type = CanvasItemDrawCmd::CIRCLE;
+    cmd.circle_pos = p_pos;
+    cmd.circle_radius = p_radius;
+    cmd.color = p_color;
+    canvas_item_data(p_item).draw_cmds.push_back(cmd);
 }
 
 void RenderingServerWgpu::canvas_item_add_texture_rect(RID  p_item, const Rect2 & p_rect, RID  p_texture, bool  p_tile, const Color & p_modulate, bool  p_transpose) {
+    CanvasItemDrawCmd cmd;
+    cmd.type = CanvasItemDrawCmd::TEXTURE_RECT;
+    cmd.rect = p_rect;
+    cmd.texture = p_texture;
+    cmd.tile = p_tile;
+    cmd.color = p_modulate;
+    cmd.transpose = p_transpose;
+    canvas_item_data(p_item).draw_cmds.push_back(cmd);
 }
 
 void RenderingServerWgpu::canvas_item_add_texture_rect_region(RID  p_item, const Rect2 & p_rect, RID  p_texture, const Rect2 & p_src_rect, const Color & p_modulate, bool  p_transpose, bool  p_clip_uv) {
+    CanvasItemDrawCmd cmd;
+    cmd.type = CanvasItemDrawCmd::TEXTURE_RECT_REGION;
+    cmd.rect = p_rect;
+    cmd.texture = p_texture;
+    cmd.src_rect = p_src_rect;
+    cmd.color = p_modulate;
+    cmd.transpose = p_transpose;
+    canvas_item_data(p_item).draw_cmds.push_back(cmd);
 }
 
 void RenderingServerWgpu::canvas_item_add_msdf_texture_rect_region(RID  p_item, const Rect2 & p_rect, RID  p_texture, const Rect2 & p_src_rect, const Color & p_modulate, int  p_outline_size, float  p_px_range, float  p_scale) {
@@ -1281,9 +1416,23 @@ void RenderingServerWgpu::canvas_item_add_nine_patch(RID  p_item, const Rect2 & 
 }
 
 void RenderingServerWgpu::canvas_item_add_primitive(RID  p_item, const Vector<Point2> & p_points, const Vector<Color> & p_colors, const Vector<Point2> & p_uvs, RID  p_texture) {
+    CanvasItemDrawCmd cmd;
+    cmd.type = CanvasItemDrawCmd::PRIMITIVE;
+    cmd.points = p_points;
+    cmd.colors = p_colors;
+    cmd.uvs = p_uvs;
+    cmd.primitive_texture = p_texture;
+    canvas_item_data(p_item).draw_cmds.push_back(cmd);
 }
 
 void RenderingServerWgpu::canvas_item_add_polygon(RID  p_item, const Vector<Point2> & p_points, const Vector<Color> & p_colors, const Vector<Point2> & p_uvs, RID  p_texture) {
+    CanvasItemDrawCmd cmd;
+    cmd.type = CanvasItemDrawCmd::POLYGON;
+    cmd.points = p_points;
+    cmd.colors = p_colors;
+    cmd.uvs = p_uvs;
+    cmd.primitive_texture = p_texture;
+    canvas_item_data(p_item).draw_cmds.push_back(cmd);
 }
 
 void RenderingServerWgpu::canvas_item_add_triangle_array(RID  p_item, const Vector<int> & p_indices, const Vector<Point2> & p_points, const Vector<Color> & p_colors, const Vector<Point2> & p_uvs, const Vector<int> & p_bones, const Vector<float> & p_weights, RID  p_texture, int  p_count) {
@@ -1311,9 +1460,11 @@ void RenderingServerWgpu::canvas_item_set_sort_children_by_y(RID  p_item, bool  
 }
 
 void RenderingServerWgpu::canvas_item_set_z_index(RID  p_item, int  p_z) {
+    canvas_item_data(p_item).z_index = p_z;
 }
 
 void RenderingServerWgpu::canvas_item_set_z_as_relative_to_parent(RID  p_item, bool  p_enable) {
+    canvas_item_data(p_item).z_relative = p_enable;
 }
 
 void RenderingServerWgpu::canvas_item_set_copy_to_backbuffer(RID  p_item, bool  p_enable, const Rect2 & p_rect) {
@@ -1323,15 +1474,19 @@ void RenderingServerWgpu::canvas_item_attach_skeleton(RID  p_item, RID  p_skelet
 }
 
 void RenderingServerWgpu::canvas_item_clear(RID  p_item) {
+    canvas_item_data(p_item).draw_cmds.clear();
 }
 
 void RenderingServerWgpu::canvas_item_set_draw_index(RID  p_item, int  p_index) {
+    canvas_item_data(p_item).draw_index = p_index;
 }
 
 void RenderingServerWgpu::canvas_item_set_material(RID  p_item, RID  p_material) {
+    canvas_item_data(p_item).material = p_material;
 }
 
 void RenderingServerWgpu::canvas_item_set_use_parent_material(RID  p_item, bool  p_enable) {
+    canvas_item_data(p_item).use_parent_material = p_enable;
 }
 
 void RenderingServerWgpu::canvas_item_set_visibility_notifier(RID  p_item, bool  p_enable, const Rect2 & p_area, const Callable & p_enter_callbable, const Callable & p_exit_callable) {
@@ -1480,13 +1635,47 @@ void RenderingServerWgpu::request_frame_drawn_callback(const Callable & p_callab
 }
 
 void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
+	// Flush accumulated canvas-item draw commands to Rust via FFI in one
+	// batched draw list per frame (AGENTS.md: cross the FFI in batches, never
+	// per-object calls in hot loops). GPU resources (pipelines, textures,
+	// buffers) are placeholders until the canvas-item renderer pipeline is
+	// added in Phase 2 vertical slice.
+	if (canvas_item_store.is_empty()) {
+		return;
+	}
+
+	uint64_t draw_list = gfx_draw_list_create();
+	for (int i = 0; i < canvas_item_store.size(); ++i) {
+		const CanvasItemData &data = canvas_item_store[i];
+		if (!data.visible || data.draw_cmds.is_empty()) {
+			continue;
+		}
+		for (const CanvasItemDrawCmd &cmd : data.draw_cmds) {
+			DrawCmd dc;
+			dc.pipeline_handle = 0; // placeholder: canvas pipeline TBD
+			dc.bind_group_handle = 0; // placeholder: bind group TBD
+			dc.vertex_buffer = 0; // placeholder: vertex buffer TBD
+			dc.index_buffer = 0; // placeholder: index buffer TBD
+			dc.index_count = 0;
+			dc.instance_count = 1;
+			dc.first_index = 0;
+			dc.vertex_offset = 0;
+			dc.first_instance = 0;
+			dc.sort_key = (uint64_t)data.z_index << 32 | (uint64_t)data.draw_index;
+			gfx_draw_list_append(draw_list, &dc);
+		}
+		// Clear per-frame commands after submission.
+		canvas_item_store[i].draw_cmds.clear();
+	}
+	gfx_draw_list_sort(draw_list);
+	gfx_draw_list_destroy(draw_list);
 }
 
 void RenderingServerWgpu::sync() {
 }
 
 bool RenderingServerWgpu::has_changed() const {
-	return 0;
+	return canvas_item_store.size() > 0;
 }
 
 uint64_t RenderingServerWgpu::get_rendering_info(RenderingServer::RenderingInfo  p_info) {
