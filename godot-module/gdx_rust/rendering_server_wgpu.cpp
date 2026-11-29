@@ -21,6 +21,8 @@ static uint64_t canvas_item_next_id = 1;
 struct CanvasItemDrawCmd {
     enum Type : uint8_t {
         LINE,
+        POLYLINE,
+        MULTILINE,
         TEXTURE_RECT,
         TEXTURE_RECT_REGION,
         RECT,
@@ -39,6 +41,12 @@ struct CanvasItemDrawCmd {
     Color line_color = Color(1, 1, 1, 1);
     float line_width = 1.0;
     bool line_antialiased = false;
+
+    // POLYLINE / MULTILINE
+    Vector<Point2> poly_points;
+    Vector<Color> poly_colors;
+    float poly_width = 1.0;
+    bool poly_antialiased = false;
 
     // TEXTURE_RECT / TEXTURE_RECT_REGION / MESH / MULTIMESH / PARTICLES
     Rect2 rect;
@@ -1362,9 +1370,23 @@ void RenderingServerWgpu::canvas_item_add_line(RID  p_item, const Point2 & p_fro
 }
 
 void RenderingServerWgpu::canvas_item_add_polyline(RID  p_item, const Vector<Point2> & p_points, const Vector<Color> & p_colors, float  p_width, bool  p_antialiased) {
+    CanvasItemDrawCmd cmd;
+    cmd.type = CanvasItemDrawCmd::POLYLINE;
+    cmd.poly_points = p_points;
+    cmd.poly_colors = p_colors;
+    cmd.poly_width = p_width;
+    cmd.poly_antialiased = p_antialiased;
+    canvas_item_data(p_item).draw_cmds.push_back(cmd);
 }
 
 void RenderingServerWgpu::canvas_item_add_multiline(RID  p_item, const Vector<Point2> & p_points, const Vector<Color> & p_colors, float  p_width) {
+    CanvasItemDrawCmd cmd;
+    cmd.type = CanvasItemDrawCmd::MULTILINE;
+    cmd.poly_points = p_points;
+    cmd.poly_colors = p_colors;
+    cmd.poly_width = p_width;
+    cmd.poly_antialiased = false;
+    canvas_item_data(p_item).draw_cmds.push_back(cmd);
 }
 
 void RenderingServerWgpu::canvas_item_add_rect(RID  p_item, const Rect2 & p_rect, const Color & p_color) {

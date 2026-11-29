@@ -10,7 +10,8 @@
 | canvas_item_add_texture_rect | Rust 2D rendering | Phase 2 | implemented (C++ POD storage, FFI flush via draw()) |
 | canvas_item_add_texture_rect_region | Rust 2D rendering | Phase 2 | implemented (C++ POD storage, FFI flush via draw()) |
 | canvas_item_add_line | Rust 2D rendering | Phase 2 | implemented (C++ POD storage, FFI flush via draw()) |
-| canvas_item_add_polyline | Rust 2D rendering | Phase 2 | stubbed |
+| canvas_item_add_polyline | Rust 2D rendering | Phase 2 | implemented (C++ POD storage, FFI flush via draw()) |
+| canvas_item_add_multiline | Rust 2D rendering | Phase 2 | implemented (C++ POD storage, FFI flush via draw()) |
 | canvas_item_add_colored_polygon | Rust 2D rendering | Phase 2 | stubbed |
 | canvas_item_add_mesh | Rust 2D rendering | Phase 2 | stubbed |
 | canvas_item_add_multi_mesh | Rust 2D rendering | Phase 2 | stubbed |
