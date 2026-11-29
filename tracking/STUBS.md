@@ -80,6 +80,11 @@
 | instance_set_transform | Rust 3D instance | Phase 2 | implemented |
 | instance_set_visible | Rust 3D instance | Phase 2 | implemented |
 | instance_set_custom_aabb | Rust 3D instance | Phase 2 | implemented |
+| camera_create | Rust camera | Phase 2 | implemented (camera handle + uniform buffer + view/projection matrices) |
+| camera_set_perspective | Rust camera | Phase 2 | implemented (projection matrix computation) |
+| camera_set_orthogonal | Rust camera | Phase 2 | implemented (orthographic projection) |
+| camera_set_frustum | Rust camera | Phase 2 | implemented (frustum projection) |
+| camera_set_transform | Rust camera | Phase 2 | implemented (view matrix from transform) |
 | set_boot_image | Rust boot image | Phase 2 | stubbed |
 | set_frame_profiling_enabled | Rust profiling | Phase 2 | stubbed |
 | is_frame_profiling_enabled | Rust profiling | Phase 2 | stubbed |
@@ -110,10 +115,9 @@ Remaining stubs need Rust-side FFI consumers that don't exist yet:
 4. **Mesh getters** (`mesh_get_surface`, `mesh_get_blend_shape_count`, etc.) — need
    mesh data storage and retrieval.
 5. **Profiling/callbacks** — need Rust-side implementation.
-6. **3D rendering pipeline** — instances, lights, materials, meshes are stored but
-   not yet rendered in the draw loop. The draw loop currently only renders canvas_item
-   2D commands. Phase 3/4 will add 3D instance rendering with wgpu.
-7. **Canvas lights** — canvas_item lighting not yet implemented in wgpu.
+6. **Canvas lights** — canvas_item lighting not yet implemented in wgpu.
+7. **Per-texture bind groups** — bind groups are now created per texture with camera
+   uniforms, but texture view management for mipmaps/arrays is Phase 3.
 
 To eliminate a stub, implement the Rust-side FFI consumer, then remove the C++
 stub body. Canvas-item methods store data in POD structs and flush via batched

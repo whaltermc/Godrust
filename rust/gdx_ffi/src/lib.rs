@@ -688,15 +688,23 @@ pub unsafe extern "C" fn gfx_bind_group_layout_destroy(handle: u64) {
 ///
 /// # Safety
 /// `gpu_handle`, `layout_handle`, and `texture_handle` must be valid.
+/// `uniform_buffer_handle` may be 0 (no uniform buffer).
 #[no_mangle]
 pub unsafe extern "C" fn gfx_bind_group_create(
     gpu_handle: u64,
     layout_handle: u64,
     texture_handle: u64,
-    sampler_handle: u64,
+    _sampler_handle: u64,
+    uniform_buffer_handle: u64,
 ) -> u64 {
     unsafe {
-        gdx_gpu::gfx_bind_group_create(gpu_handle, layout_handle, texture_handle, sampler_handle)
+        gdx_gpu::gfx_bind_group_create(
+            gpu_handle,
+            layout_handle,
+            texture_handle,
+            _sampler_handle,
+            uniform_buffer_handle,
+        )
     }
 }
 
@@ -879,12 +887,14 @@ pub unsafe extern "C" fn gfx_draw_list_sort(handle: u64) -> i32 {
 ///
 /// # Safety
 /// `draw_list_handle` and `surface_handle` must be valid.
+/// `camera_uniform_buffer` may be 0 (no camera uniforms).
 #[no_mangle]
 pub unsafe extern "C" fn gfx_draw_list_execute(
     draw_list_handle: u64,
     surface_handle: u64,
+    camera_uniform_buffer: u64,
 ) -> i32 {
-    unsafe { gdx_gpu::gfx_draw_list_execute(draw_list_handle, surface_handle) }
+    unsafe { gdx_gpu::gfx_draw_list_execute(draw_list_handle, surface_handle, camera_uniform_buffer) }
 }
 
 /// Create a render pipeline from separate vertex and fragment shader modules.
@@ -1022,6 +1032,61 @@ pub unsafe extern "C" fn gfx_gpu_set_backend_priority(priorities: *const u32) ->
 #[no_mangle]
 pub unsafe extern "C" fn gfx_gpu_get_backend_priority(out: *mut u32) -> i32 {
     unsafe { gdx_gpu::gfx_gpu_get_backend_priority(out as *mut gdx_gpu::GpuBackend) }
+}
+
+/// Create a camera.
+///
+/// # Safety
+/// `gpu_handle` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_camera_create(gpu_handle: u64) -> u64 {
+    unsafe { gdx_gpu::gfx_camera_create(gpu_handle) }
+}
+
+/// Destroy a camera.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_camera_create`.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_camera_destroy(handle: u64) {
+    unsafe { gdx_gpu::gfx_camera_destroy(handle) }
+}
+
+/// Set camera transform (view matrix).
+///
+/// # Safety
+/// `handle` must be valid. `transform` must point to 16 f32 (column-major 4x4 matrix).
+#[no_mangle]
+pub unsafe extern "C" fn gfx_camera_set_transform(
+    handle: u64,
+    transform: *const f32,
+) -> i32 {
+    unsafe { gdx_gpu::gfx_camera_set_transform(handle, transform) }
+}
+
+/// Set camera projection matrix.
+///
+/// # Safety
+/// `handle` must be valid. `projection` must point to 16 f32 (column-major 4x4 matrix).
+#[no_mangle]
+pub unsafe extern "C" fn gfx_camera_set_projection(
+    handle: u64,
+    projection: *const f32,
+) -> i32 {
+    unsafe { gdx_gpu::gfx_camera_set_projection(handle, projection) }
+}
+
+/// Get camera uniform data pointer and size.
+///
+/// # Safety
+/// `handle` must be valid. `out_data` and `out_size` must be valid pointers.
+#[no_mangle]
+pub unsafe extern "C" fn gfx_camera_get_uniform(
+    handle: u64,
+    out_data: *mut *const f32,
+    out_size: *mut usize,
+) -> i32 {
+    unsafe { gdx_gpu::gfx_camera_get_uniform(handle, out_data, out_size) }
 }
 
 // ---------------------------------------------------------------------------

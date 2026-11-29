@@ -614,7 +614,8 @@ void gfx_bind_group_layout_destroy(uint64_t handle);
 uint64_t gfx_bind_group_create(uint64_t gpu_handle,
                                uint64_t layout_handle,
                                uint64_t texture_handle,
-                               uint64_t sampler_handle);
+                               uint64_t sampler_handle,
+                               uint64_t uniform_buffer_handle);
 
 /**
  * Destroy a bind group.
@@ -758,7 +759,7 @@ int32_t gfx_draw_list_sort(uint64_t handle);
  * # Safety
  * `draw_list_handle` and `surface_handle` must be valid.
  */
-int32_t gfx_draw_list_execute(uint64_t draw_list_handle, uint64_t surface_handle);
+int32_t gfx_draw_list_execute(uint64_t draw_list_handle, uint64_t surface_handle, uint64_t camera_uniform_buffer);
 
 /**
  * Create a render pipeline from separate vertex and fragment shader modules.
@@ -1460,6 +1461,46 @@ int32_t gfx_text_atlas_state(uint64_t handle, uint32_t *out_width, uint32_t *out
  * `handle` must be valid.
  */
 int32_t gfx_text_atlas_mark_clean(uint64_t handle);
+
+/**
+ * Create a camera.
+ *
+ * # Safety
+ * `gpu_handle` must be valid.
+ */
+uint64_t gfx_camera_create(uint64_t gpu_handle);
+
+/**
+ * Destroy a camera.
+ *
+ * # Safety
+ * `handle` must have been returned by `gfx_camera_create`.
+ */
+void gfx_camera_destroy(uint64_t handle);
+
+/**
+ * Set camera transform (view matrix).
+ *
+ * # Safety
+ * `handle` must be valid. `transform` must point to 16 f32 (column-major 4x4 matrix).
+ */
+int32_t gfx_camera_set_transform(uint64_t handle, const float *transform);
+
+/**
+ * Set camera projection matrix.
+ *
+ * # Safety
+ * `handle` must be valid. `projection` must point to 16 f32 (column-major 4x4 matrix).
+ */
+int32_t gfx_camera_set_projection(uint64_t handle, const float *projection);
+
+/**
+ * Get camera uniform data pointer and size.
+ *
+ * # Safety
+ * `handle` must be valid. `out_data` and `out_size` must be valid pointers.
+ */
+int32_t gfx_camera_get_uniform(uint64_t handle, const float **out_data, uintptr_t *out_size);
 
 #ifdef __cplusplus
 }  // extern "C"

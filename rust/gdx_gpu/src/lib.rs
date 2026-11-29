@@ -814,6 +814,16 @@ pub unsafe fn gfx_bind_group_layout_create(gpu_handle: u64) -> u64 {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: Some(wgpu::BufferSize::new(128).unwrap()),
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -852,12 +862,26 @@ fn next_bg_handle() -> u64 {
 ///
 /// # Safety
 /// `gpu_handle`, `layout_handle`, and `texture_handle` must be valid.
+/// `uniform_buffer_handle` may be 0 (no uniform buffer).
 pub unsafe fn gfx_bind_group_create(
     gpu_handle: u64,
     layout_handle: u64,
     texture_handle: u64,
     _sampler_handle: u64,
+    uniform_buffer_handle: u64,
 ) -> u64 {
+    // Check cache first - return existing bind group for this texture+uniform combo.
+    {
+        let cache = match texture_bind_groups().lock() {
+            Ok(c) => c,
+            Err(_) => return 0,
+        };
+        let cache_key = (texture_handle, uniform_buffer_handle);
+        if let Some(&bg_handle) = cache.get(&cache_key) {
+            return bg_handle;
+        }
+    }
+
     let contexts = match gpu_contexts().lock() {
         Ok(c) => c,
         Err(_) => return 0,
@@ -896,23 +920,58 @@ pub unsafe fn gfx_bind_group_create(
         ..Default::default()
     });
 
+    // Get uniform buffer if provided
+    let uniform_buffer = if uniform_buffer_handle != 0 {
+        let bufs = match buffers().lock() {
+            Ok(b) => b,
+            Err(_) => return 0,
+        };
+        match bufs.get(&uniform_buffer_handle) {
+            Some(b) => Some(b.clone()),
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let mut entries: Vec<wgpu::BindGroupEntry> = Vec::new();
+    entries.push(wgpu::BindGroupEntry {
+        binding: 0,
+        resource: wgpu::BindingResource::TextureView(&texture_view),
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 1,
+        resource: wgpu::BindingResource::Sampler(&sampler),
+    });
+    if let Some(ref ub) = uniform_buffer {
+        entries.push(wgpu::BindGroupEntry {
+            binding: 2,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: ub,
+                offset: 0,
+                size: None,
+            }),
+        });
+    }
+
     let bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("gfx_bind_group"),
         layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(&sampler),
-            },
-        ],
+        entries: &entries,
     });
 
     let handle = next_bg_handle();
     bind_groups().lock().unwrap().insert(handle, bind_group);
+
+    // Cache the bind group for this texture+uniform combo.
+    {
+        let mut cache = match texture_bind_groups().lock() {
+            Ok(c) => c,
+            Err(_) => return handle,
+        };
+        cache.insert((texture_handle, uniform_buffer_handle), handle);
+    }
+
     handle
 }
 
@@ -1002,6 +1061,16 @@ static TEXTURE_VIEWS: OnceLock<Mutex<TextureViewMap>> = OnceLock::new();
 
 fn texture_views() -> &'static Mutex<HashMap<u64, wgpu::TextureView>> {
     TEXTURE_VIEWS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Texture -> bind group cache. Avoids creating duplicate bind groups for
+/// the same texture. Keyed by (texture_handle, uniform_buffer_handle).
+type TextureBindGroupMap = HashMap<(u64, u64), u64>;
+
+static TEXTURE_BIND_GROUPS: OnceLock<Mutex<TextureBindGroupMap>> = OnceLock::new();
+
+fn texture_bind_groups() -> &'static Mutex<HashMap<(u64, u64), u64>> {
+    TEXTURE_BIND_GROUPS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 static NEXT_TEXTURE_VIEW_HANDLE: AtomicU64 = AtomicU64::new(1);
@@ -1175,6 +1244,137 @@ pub unsafe fn gdx_gpu_end_frame(surface_handle: u64) -> i32 {
 
     ctx.queue.present(frame);
     GpuError::Ok as i32
+}
+
+// ---------------------------------------------------------------------------
+// Camera / viewport support
+// ---------------------------------------------------------------------------
+
+/// Camera uniform data: view matrix (16 f32) + projection matrix (16 f32).
+/// Total 32 f32 = 128 bytes.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct CameraUniform {
+    pub view: [f32; 16],
+    pub projection: [f32; 16],
+}
+
+/// Camera storage: camera_handle -> CameraUniform.
+type CameraMap = HashMap<u64, CameraUniform>;
+
+static CAMERAS: OnceLock<Mutex<CameraMap>> = OnceLock::new();
+
+fn cameras() -> &'static Mutex<HashMap<u64, CameraUniform>> {
+    CAMERAS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_CAMERA_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn next_camera_handle() -> u64 {
+    NEXT_CAMERA_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create a camera. Returns an opaque handle.
+///
+/// # Safety
+/// `gpu_handle` must be valid.
+pub unsafe fn gfx_camera_create(gpu_handle: u64) -> u64 {
+    let contexts = match gpu_contexts().lock() {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    if contexts.get(&gpu_handle).is_none() {
+        return 0;
+    }
+
+    let handle = next_camera_handle();
+    cameras().lock().unwrap().insert(
+        handle,
+        CameraUniform {
+            view: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            projection: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        },
+    );
+    handle
+}
+
+/// Destroy a camera.
+///
+/// # Safety
+/// `handle` must have been returned by `gfx_camera_create`.
+pub unsafe fn gfx_camera_destroy(handle: u64) {
+    cameras().lock().unwrap().remove(&handle);
+}
+
+/// Set camera transform (view matrix from transform).
+///
+/// # Safety
+/// `handle` must be valid. `transform` must point to 16 f32 (column-major 4x4 matrix).
+pub unsafe fn gfx_camera_set_transform(handle: u64, transform: *const f32) -> i32 {
+    if transform.is_null() {
+        return -1;
+    }
+    let data = unsafe { std::slice::from_raw_parts(transform, 16) };
+
+    let mut cameras_guard = match cameras().lock() {
+        Ok(c) => c,
+        Err(_) => return -1,
+    };
+    let cam = match cameras_guard.get_mut(&handle) {
+        Some(c) => c,
+        None => return -2,
+    };
+    cam.view.copy_from_slice(data);
+    0
+}
+
+/// Set camera projection matrix.
+///
+/// # Safety
+/// `handle` must be valid. `projection` must point to 16 f32 (column-major 4x4 matrix).
+pub unsafe fn gfx_camera_set_projection(handle: u64, projection: *const f32) -> i32 {
+    if projection.is_null() {
+        return -1;
+    }
+    let data = unsafe { std::slice::from_raw_parts(projection, 16) };
+
+    let mut cameras_guard = match cameras().lock() {
+        Ok(c) => c,
+        Err(_) => return -1,
+    };
+    let cam = match cameras_guard.get_mut(&handle) {
+        Some(c) => c,
+        None => return -2,
+    };
+    cam.projection.copy_from_slice(data);
+    0
+}
+
+/// Get camera uniform data pointer and size.
+///
+/// # Safety
+/// `handle` must be valid. `out_data` and `out_size` must be valid pointers.
+pub unsafe fn gfx_camera_get_uniform(
+    handle: u64,
+    out_data: *mut *const f32,
+    out_size: *mut usize,
+) -> i32 {
+    if out_data.is_null() || out_size.is_null() {
+        return -1;
+    }
+    let cameras_guard = match cameras().lock() {
+        Ok(c) => c,
+        Err(_) => return -1,
+    };
+    let cam = match cameras_guard.get(&handle) {
+        Some(c) => c,
+        None => return -2,
+    };
+    unsafe {
+        *out_data = &cam.view[0] as *const f32;
+        *out_size = 32; // 2 matrices * 16 f32 each
+    }
+    0
 }
 
 // ---------------------------------------------------------------------------
@@ -1941,31 +2141,36 @@ fn pipeline_stages() -> &'static Mutex<HashMap<u64, (u64, u64)>> {
 
 /// Default canvas 2D shader source (WGSL). Draws textured/colored quads.
 const DEFAULT_CANVAS_WGSL: &str = r#"
-struct VertexInput {
-    @location(0) position: vec2<f32>,
-    @location(1) color: vec4<f32>,
-    @location(2) uv: vec2<f32>,
+struct VertexOutput {
+	@builtin(position) position: vec4<f32>,
+	@location(0) color: vec4<f32>,
+	@location(1) uv: vec2<f32>,
 };
 
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) color: vec4<f32>,
-    @location(1) uv: vec2<f32>,
+struct CameraUniforms {
+	view: mat4x4<f32>,
+	projection: mat4x4<f32>,
 };
+
+@group(0) @binding(0) var t_diffuse: texture_2d<f32>;
+@group(0) @binding(1) var s_diffuse: sampler;
+@group(0) @binding(2) var camera: CameraUniforms;
 
 @vertex
 fn vs_main(@location(0) position: vec2<f32>, @location(1) color: vec4<f32>, @location(2) uv: vec2<f32>) -> VertexOutput {
-    var output: VertexOutput;
-    output.position = vec4<f32>(position, 0.0, 1.0);
-    output.color = color;
-    output.uv = uv;
-    return output;
+	var output: VertexOutput;
+	let pos4 = vec4<f32>(position, 0.0, 1.0);
+	let world_pos = camera.projection * camera.view * pos4;
+	output.position = world_pos;
+	output.color = color;
+	output.uv = uv;
+	return output;
 }
 
 @fragment
-fn fs_main(@location(0) color: vec4<f32>, @location(1) uv: vec2<f32>, @binding(0) t: texture_2d<f32>, @binding(1) s: sampler) -> @location(0) vec4<f32> {
-    let tex = textureSample(t, s, uv);
-    return color * tex;
+fn fs_main(@location(0) color: vec4<f32>, @location(1) uv: vec2<f32>) -> @location(0) vec4<f32> {
+	let tex = textureSample(t_diffuse, s_diffuse, uv);
+	return color * tex;
 }
 "#;
 
@@ -2159,6 +2364,7 @@ pub unsafe fn gfx_pipeline_create_from_stages(
 pub unsafe fn gfx_draw_list_execute(
     draw_list_handle: u64,
     surface_handle: u64,
+    camera_uniform_buffer: u64,
 ) -> i32 {
     // Get surface info.
     let (gpu_handle, frame) = {
@@ -2499,10 +2705,26 @@ pub unsafe fn gfx_draw_list_execute(
 
         // Determine bind group: use command's texture if available, else default.
         let cmd_bg = if cmd.texture_handle != 0 {
-            // Look up existing bind group for this texture, or use default.
-            // For simplicity, use the default bind group (white texture) for all commands.
-            // Per-texture bind groups require texture view management (Phase 3).
-            default_bind_group
+            // Get the first bind group layout handle.
+            let bgl_handle = match bind_group_layouts().lock() {
+                Ok(layouts) => match layouts.keys().next() {
+                    Some(h) => *h,
+                    None => default_bind_group,
+                },
+                Err(_) => default_bind_group,
+            };
+            if bgl_handle == 0 {
+                default_bind_group
+            } else {
+                // Create or retrieve bind group for this texture + camera uniform combo.
+                gfx_bind_group_create(
+                    gpu_handle,
+                    bgl_handle,
+                    cmd.texture_handle,
+                    0, // sampler_handle - use default
+                    camera_uniform_buffer,
+                )
+            }
         } else {
             default_bind_group
         };

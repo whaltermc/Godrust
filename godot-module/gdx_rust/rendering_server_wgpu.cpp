@@ -1,5 +1,6 @@
 #include "rendering_server_wgpu.h"
 
+#include <cmath>
 #include <cstring>
 #include <unordered_map>
 
@@ -191,6 +192,22 @@ struct InstanceData {
 };
 static HashMap<uint32_t, InstanceData> instance_store;
 
+// Camera store: maps Godot camera RID local_index -> camera data.
+struct CameraData {
+    Transform3D transform = Transform3D();
+    float fov_degrees = 45.0f;
+    float z_near = 0.1f;
+    float z_far = 1000.0f;
+    float aspect = 16.0f / 9.0f;
+    bool perspective = true;
+    // Uniform buffer handle for camera matrices
+    uint64_t uniform_buffer = 0;
+    // Camera handle for gfx_camera_* FFI
+    uint64_t camera_handle = 0;
+};
+static HashMap<uint32_t, CameraData> camera_store;
+static uint64_t camera_next_id = 1;
+
 // Next ID allocators (per-type, start at 1; Godot manages separate index spaces).
 static uint64_t texture_next_id = 1;
 static uint64_t shader_next_id = 1;
@@ -206,6 +223,7 @@ enum ResourceType : uint8_t {
     RES_MATERIAL = 3,
     RES_MESH = 4,
     RES_INSTANCE = 5,
+    RES_CAMERA = 6,
 };
 static HashMap<uint32_t, ResourceType> resource_types;
 
@@ -1288,20 +1306,131 @@ RID RenderingServerWgpu::occluder_create() {
 void RenderingServerWgpu::occluder_set_mesh(RID  p_occluder, const PackedVector3Array & p_vertices, const PackedInt32Array & p_indices) {
 }
 
+// Camera uniform buffer helper: computes view + projection matrices and uploads to GPU.
+static void update_camera_uniform(CameraData &cam) {
+	if (cam.camera_handle == 0) {
+		return;
+	}
+
+	// Compute view matrix (inverse of camera transform)
+	Transform3D inv_transform = cam.transform.affine_inverse();
+
+	// Build view matrix (column-major 4x4)
+	float view[16] = {
+		inv_transform.basis.rows[0][0], inv_transform.basis.rows[1][0], inv_transform.basis.rows[2][0], 0.0f,
+		inv_transform.basis.rows[0][1], inv_transform.basis.rows[1][1], inv_transform.basis.rows[2][1], 0.0f,
+		inv_transform.basis.rows[0][2], inv_transform.basis.rows[1][2], inv_transform.basis.rows[2][2], 0.0f,
+		-inv_transform.origin.dot(inv_transform.basis.rows[0]),
+		-inv_transform.origin.dot(inv_transform.basis.rows[1]),
+		-inv_transform.origin.dot(inv_transform.basis.rows[2]),
+		1.0f,
+	};
+
+	// Build projection matrix
+	float proj[16] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f };
+
+	if (cam.perspective) {
+		float f = 1.0f / tanf(cam.fov_degrees * 0.5f * 3.14159265f / 180.0f);
+		float nf = 1.0f / (cam.z_near - cam.z_far);
+		proj[0] = f / cam.aspect;
+		proj[5] = f;
+		proj[10] = (cam.z_far + cam.z_near) * nf;
+		proj[11] = -1.0f;
+		proj[14] = (2.0f * cam.z_far * cam.z_near) * nf;
+	} else {
+		float r = cam.fov_degrees * cam.aspect * 0.5f;
+		float l = -r;
+		float t = cam.fov_degrees * 0.5f;
+		float b = -t;
+		proj[0] = 2.0f / (r - l);
+		proj[5] = 2.0f / (t - b);
+		proj[10] = -2.0f / (cam.z_far - cam.z_near);
+		proj[12] = -(r + l) / (r - l);
+		proj[13] = -(t + b) / (t - b);
+		proj[14] = -(cam.z_far + cam.z_near) / (cam.z_far - cam.z_near);
+		proj[15] = 1.0f;
+	}
+
+	// Create/update uniform buffer
+	if (cam.uniform_buffer == 0) {
+		cam.uniform_buffer = gfx_buffer_create(gpu_handle, 128, 0x4 | 0x10); // UNIFORM | COPY_DST
+	}
+	gfx_buffer_set_data(cam.uniform_buffer, reinterpret_cast<const uint8_t *>(view), 64, 0);
+	gfx_buffer_set_data(cam.uniform_buffer, reinterpret_cast<const uint8_t *>(proj), 64, 64);
+
+	// Set camera transform and projection in Rust
+	gfx_camera_set_transform(cam.camera_handle, view);
+	gfx_camera_set_projection(cam.camera_handle, proj);
+}
+
 RID RenderingServerWgpu::camera_create() {
-	return RID();
+	uint32_t local_idx = (uint32_t)camera_next_id++;
+	CameraData cam;
+	cam.camera_handle = gfx_camera_create(gpu_handle);
+	camera_store[local_idx] = cam;
+	resource_types[local_idx] = RES_CAMERA;
+	return RID::from_uint64(local_idx);
 }
 
 void RenderingServerWgpu::camera_set_perspective(RID  p_camera, float  p_fovy_degrees, float  p_z_near, float  p_z_far) {
+	if (!p_camera.is_valid()) {
+		return;
+	}
+	uint32_t idx = p_camera.get_local_index();
+	if (!camera_store.has(idx)) {
+		return;
+	}
+	CameraData &cam = camera_store[idx];
+	cam.fov_degrees = p_fovy_degrees;
+	cam.z_near = p_z_near;
+	cam.z_far = p_z_far;
+	cam.perspective = true;
+	update_camera_uniform(cam);
 }
 
 void RenderingServerWgpu::camera_set_orthogonal(RID  p_camera, float  p_size, float  p_z_near, float  p_z_far) {
+	if (!p_camera.is_valid()) {
+		return;
+	}
+	uint32_t idx = p_camera.get_local_index();
+	if (!camera_store.has(idx)) {
+		return;
+	}
+	CameraData &cam = camera_store[idx];
+	cam.fov_degrees = p_size;
+	cam.z_near = p_z_near;
+	cam.z_far = p_z_far;
+	cam.perspective = false;
+	update_camera_uniform(cam);
 }
 
 void RenderingServerWgpu::camera_set_frustum(RID  p_camera, float  p_size, Vector2  p_offset, float  p_z_near, float  p_z_far) {
+	if (!p_camera.is_valid()) {
+		return;
+	}
+	uint32_t idx = p_camera.get_local_index();
+	if (!camera_store.has(idx)) {
+		return;
+	}
+	CameraData &cam = camera_store[idx];
+	cam.fov_degrees = p_size;
+	cam.z_near = p_z_near;
+	cam.z_far = p_z_far;
+	cam.perspective = false;
+	update_camera_uniform(cam);
 }
 
 void RenderingServerWgpu::camera_set_transform(RID  p_camera, const Transform3D & p_transform) {
+	if (!p_camera.is_valid()) {
+		return;
+	}
+	uint32_t idx = p_camera.get_local_index();
+	if (!camera_store.has(idx)) {
+		return;
+	}
+	CameraData &cam = camera_store[idx];
+	cam.transform = p_transform;
+	update_camera_uniform(cam);
 }
 
 void RenderingServerWgpu::camera_set_cull_mask(RID  p_camera, uint32_t  p_layers) {
@@ -2309,6 +2438,22 @@ void RenderingServerWgpu::free(RID  p_rid) {
 			}
 			break;
 		}
+		case RES_CAMERA: {
+			// Camera: destroy camera handle and uniform buffer.
+			if (camera_store.has(local_idx)) {
+				CameraData &cam = camera_store[local_idx];
+				if (cam.camera_handle != 0) {
+					gfx_camera_destroy(cam.camera_handle);
+					cam.camera_handle = 0;
+				}
+				if (cam.uniform_buffer != 0) {
+					gfx_buffer_destroy(cam.uniform_buffer);
+					cam.uniform_buffer = 0;
+				}
+				camera_store[local_idx] = CameraData();
+			}
+			break;
+		}
 	}
 
 	// Remove type tag.
@@ -2343,6 +2488,19 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 
 	CanvasItemData *store = canvas_item_store.ptrw();
 	uint64_t draw_list = gfx_draw_list_create();
+
+	// Update camera uniforms and get active camera uniform buffer handle.
+	uint64_t camera_uniform_buffer = 0;
+	for (uint32_t i = 1; i < camera_next_id; ++i) {
+		if (!camera_store.has(i)) {
+			continue;
+		}
+		CameraData &cam = camera_store[i];
+		update_camera_uniform(cam);
+		camera_uniform_buffer = cam.uniform_buffer;
+		// Use the first active camera for now.
+		break;
+	}
 	for (int i = 0; i < canvas_item_store.size(); ++i) {
 		CanvasItemData &data = store[i];
 		if (!data.visible || data.draw_cmds.is_empty()) {
@@ -2515,7 +2673,7 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 	gfx_draw_list_sort(draw_list);
 
 	// Execute the draw list on the surface (renders via wgpu pipeline).
-	gfx_draw_list_execute(draw_list, surface_handle);
+	gfx_draw_list_execute(draw_list, surface_handle, camera_uniform_buffer);
 	gfx_draw_list_destroy(draw_list);
 
 	// Present the frame.
