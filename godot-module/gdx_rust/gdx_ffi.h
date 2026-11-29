@@ -292,6 +292,19 @@ void gdx_pck_close(uint64_t rid);
 int32_t gdx_pck_set_key(uint64_t rid, const uint8_t *key, uintptr_t key_len);
 
 /**
+ * Decrypt AES-256-CFB in place. CFB mode uses the same operation for
+ * encryption and decryption (XOR with keystream).
+ *
+ * # Safety
+ * `key` must be 32 bytes, `iv` must be 16 bytes, `data` must be valid for
+ * `data_len` bytes and writable.
+ */
+int32_t gdx_pck_aes256_cfb_decrypt(const uint8_t *key,
+                                   const uint8_t *iv,
+                                   uint8_t *data,
+                                   uintptr_t data_len);
+
+/**
  * Decompress raw DEFLATE data (no zlib wrapper).
  *
  * # Safety

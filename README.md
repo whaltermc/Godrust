@@ -63,22 +63,20 @@ and links `godot-module/gdx_rust` into `godot/modules/`.
 
 | Crate | Godot equivalent | State | Wired into C++ | Notes |
 |---|---|---|---|---|
-| `gdx_pck` | FileAccessPack | **Complete** | ✅ | PCK parse/index/lookup; registered as `PackSourceRust` |
+| `gdx_pck` | FileAccessPack | **Complete** | ✅ | PCK parse/index/lookup; AES-256 encrypted directories + entries; registered as `PackSourceRust` |
 | `gdx_gpu` | RenderingServer | **Complete** | ✅ | wgpu context, surfaces, pipelines, textures, buffers, bind groups, cameras, draw lists |
 | `gdx_shader` | ShaderCompiler | **Complete** | ✅ | GLSL → naga → WGSL, disk cache keyed by SHA-256 |
+| `gdx_io` | ImageLoader | **Wired (BC + formats)** | ✅ | BC1/BC2/BC3 (DXT) textures transcoded to RGBA8 in Rust — mobile GPUs don't support S3TC. All other formats converted to RGBA8. PNG/JPEG/WAV/font decoders ready for further integration |
 | `gdx_core` | Core utils | Complete | internal | Utility functions used by other crates |
 | `gdx_ffi` | (C ABI layer) | **Complete** | ✅ | The only crate exporting `#[no_mangle]` C symbols |
-| `gdx_io` | ImageLoader/AudioLoader | **Complete** | ❌ | PNG/JPEG/WAV/BC/deflate/font decoders — wire when integrating Image loading |
-| `gdx_physics` | PhysicsServer | **Complete** | ❌ | Broadphase/narrowphase/solver — wire when implementing PhysicsServer3DWgpu |
-| `gdx_audio` | AudioServer | **Complete** | ❌ | Audio mixing/resampling — wire when implementing AudioServerWgpu |
-| `gdx_text` | TextServer | **Complete** | ❌ | Font shaping/glyph atlas — wire when implementing TextServerWgpu |
+| `gdx_physics` | PhysicsServer | **Complete (Rust side)** | ❌ | Physics worlds, navmesh, BVH, avoidance (30 exports). Wiring needs `PhysicsServer3D` subclass (247 virtuals) — Phase 5 |
+| `gdx_audio` | AudioServer | **Complete (Rust side)** | ❌ | Mixing/resampling (13 exports). Godot's stock OpenSL driver works as-is — wiring is optional |
+| `gdx_text` | TextServer | **Complete (Rust side)** | ❌ | Font shaping/glyph atlas (12 exports). Godot's TextServerAdvanced works — wiring is optional |
 
 All crates: `cargo test --workspace` passes (80 tests total across 8 crates).
 
 All 453 `RenderingServer` virtual methods are implemented — none crash. Rendering flows
-through wgpu for 2D canvas items and 3D mesh instances; remaining Godot subsystems
-(Image loading, Physics, Audio, Text) have complete Rust implementations ready for
-integration.
+through wgpu for 2D canvas items and 3D mesh instances.
 
 ## Building from source
 

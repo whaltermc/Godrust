@@ -9,6 +9,9 @@
 
 #include "gdx_ffi.h"
 
+// Godot's global script/PCK encryption key (set by the exporter, zero by default).
+extern uint8_t script_encryption_key[32];
+
 static const uint32_t GDX_EXPECTED_ABI = 1;
 
 // ---------------------------------------------------------------------------
@@ -129,6 +132,7 @@ class PackSourceRust : public PackSource {
 	struct PckInfo {
 		uint64_t rid;
 		Vector<uint8_t> data; // full PCK file data (owned)
+		bool key_set = false;
 	};
 	HashMap<String, PckInfo> pcks;
 	static uint64_t next_rid;
@@ -154,15 +158,34 @@ public:
 		}
 
 		uint64_t rid = next_rid++;
+
+		// Set the script encryption key before parsing so encrypted
+		// directories/entries can be decrypted (AES-256 in Rust).
+		bool have_key = false;
+		for (int i = 0; i < 32; ++i) {
+			if (script_encryption_key[i] != 0) {
+				have_key = true;
+				break;
+			}
+		}
+		if (have_key) {
+			gdx_pck_set_key(rid, script_encryption_key, 32);
+		}
+
 		int rc = gdx_pck_parse(data.ptr(), len, rid);
 		if (rc != 0) {
-			print_line("gdx_rust: failed to parse PCK: " + p_path);
+			if (have_key) {
+				print_line("gdx_rust: failed to parse PCK (key was set): " + p_path);
+			} else {
+				print_line("gdx_rust: failed to parse PCK (is it encrypted?): " + p_path);
+			}
 			return false;
 		}
 
 		PckInfo info;
 		info.rid = rid;
 		info.data = std::move(data);
+		info.key_set = have_key;
 		pcks[p_path] = std::move(info);
 		print_line("gdx_rust: PCK loaded: " + p_path);
 		return true;
@@ -184,11 +207,6 @@ public:
 			return Ref<FileAccess>();
 		}
 
-		if (entry.encrypted) {
-			print_line("gdx_rust: encrypted PCK entry not yet supported: " + p_path);
-			return Ref<FileAccess>();
-		}
-
 		// Copy entry data from the PCK memory buffer.
 		uint64_t off = p_file->offset;
 		uint64_t sz = p_file->size;
@@ -199,6 +217,52 @@ public:
 		Vector<uint8_t> entry_data;
 		entry_data.resize(sz);
 		memcpy(entry_data.ptrw(), info.data.ptr() + off, sz);
+
+		if (entry.encrypted) {
+			// Godot FileAccessEncrypted format:
+			//   magic u32 (0x43454447), md5 [u8;16], length u64, iv [u8;16],
+			//   ciphertext (padded to 16-byte blocks).
+			if (sz < 44) {
+				print_line("gdx_rust: encrypted entry too small: " + p_path);
+				return Ref<FileAccess>();
+			}
+			const uint8_t *raw = entry_data.ptr();
+			uint32_t magic;
+			memcpy(&magic, raw, 4);
+			if (magic != 0x43454447) {
+				print_line("gdx_rust: bad encrypted entry magic: " + p_path);
+				return Ref<FileAccess>();
+			}
+			const uint8_t *iv = raw + 4 + 16 + 8; // skip magic + md5 + length
+			uint64_t plain_len;
+			memcpy(&plain_len, raw + 4 + 16, 8);
+
+			uint64_t padded_len = plain_len;
+			if (padded_len % 16) {
+				padded_len += 16 - (padded_len % 16);
+			}
+			if (44 + padded_len > sz) {
+				print_line("gdx_rust: encrypted entry truncated: " + p_path);
+				return Ref<FileAccess>();
+			}
+
+			// Decrypt in place via Rust AES-256-CFB.
+			int drc = gdx_pck_aes256_cfb_decrypt(
+				script_encryption_key,
+				iv,
+				entry_data.ptrw() + 44,
+				(size_t)padded_len);
+			if (drc != 0) {
+				print_line("gdx_rust: failed to decrypt entry: " + p_path);
+				return Ref<FileAccess>();
+			}
+
+			// Truncate to plaintext length (drop header + padding).
+			Vector<uint8_t> plain;
+			plain.resize(plain_len);
+			memcpy(plain.ptrw(), entry_data.ptr() + 44, plain_len);
+			entry_data = std::move(plain);
+		}
 
 		return memnew(FileAccessPackRustMem(std::move(entry_data), p_path));
 	}

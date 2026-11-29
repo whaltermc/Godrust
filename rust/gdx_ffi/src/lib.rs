@@ -210,6 +210,22 @@ pub unsafe extern "C" fn gdx_pck_set_key(rid: u64, key: *const u8, key_len: usiz
     unsafe { gdx_pck::gdx_pck_set_key(rid, key, key_len) }
 }
 
+/// Decrypt AES-256-CFB in place. CFB mode uses the same operation for
+/// encryption and decryption (XOR with keystream).
+///
+/// # Safety
+/// `key` must be 32 bytes, `iv` must be 16 bytes, `data` must be valid for
+/// `data_len` bytes and writable.
+#[no_mangle]
+pub unsafe extern "C" fn gdx_pck_aes256_cfb_decrypt(
+    key: *const u8,
+    iv: *const u8,
+    data: *mut u8,
+    data_len: usize,
+) -> i32 {
+    unsafe { gdx_pck::gdx_pck_aes256_cfb_decrypt(key, iv, data, data_len) }
+}
+
 /// Decompress raw DEFLATE data (no zlib wrapper).
 ///
 /// # Safety
