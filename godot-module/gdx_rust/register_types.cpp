@@ -299,7 +299,7 @@ void initialize_gdx_rust_module(ModuleInitializationLevel p_level) {
 
 	// Point the Rust shader disk cache at a writable app-cache directory.
 	if (OS::get_singleton() != nullptr) {
-		String cache_dir = OS::get_singleton()->get_cache_dir().path_join("gdx_shader_cache");
+		String cache_dir = OS::get_singleton()->get_cache_path().path_join("gdx_shader_cache");
 		CharString cs = cache_dir.utf8();
 		gdx_shader_set_cache_dir((const uint8_t *)cs.get_data(), (uintptr_t)cs.size());
 	}

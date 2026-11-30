@@ -144,7 +144,7 @@ pub struct FrustumPlanes {
 
 /// One resource binding of a shader (POD). Mirrors
 /// `gdx_gpu::GpuBindingInfo` field-for-field; `kind`/`texture_dim` are the
-/// BIND_KIND_*/TEX_DIM_* discriminants, `format` a wgpu format as u32.
+/// BIND_KIND/TEX_DIM discriminants, `format` a wgpu format as u32.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct GpuBindingInfo {

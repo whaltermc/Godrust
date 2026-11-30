@@ -14,6 +14,13 @@
 
 #include "gdx_ffi.h"
 
+// GPU backend enumeration matching Rust side.
+enum GpuBackend {
+	GPU_BACKEND_AUTO = 0,
+	GPU_BACKEND_VULKAN = 1,
+	GPU_BACKEND_GLES = 2,
+};
+
 static const uint32_t GDX_EXPECTED_ABI = 2;
 
 // Global resource ID allocator. Every RID handed out by this server (canvas
@@ -526,9 +533,9 @@ void RenderingServerWgpu::configure_surface(int p_width, int p_height) {
 
 void RenderingServerWgpu::set_backend_priority(int p_backend0, int p_backend1, int p_backend2) {
 	GpuBackend backends[3] = {
-		GpuBackend(p_backend0),
-		GpuBackend(p_backend1),
-		GpuBackend(p_backend2),
+		GpuBackend(p_backend0 >= 0 && p_backend0 <= 2 ? p_backend0 : 0),
+		GpuBackend(p_backend1 >= 0 && p_backend1 <= 2 ? p_backend1 : 0),
+		GpuBackend(p_backend2 >= 0 && p_backend2 <= 2 ? p_backend2 : 0),
 	};
 	gfx_gpu_set_backend_priority(backends);
 	print_line("RenderingServerWgpu: GPU backend priority set.");
@@ -3298,7 +3305,7 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 			}
 		}
 		for (const KeyValue<uint32_t, ShaderTranslationData> &S : shader_translations) {
-			ShaderTranslationData &tr = S.value;
+			const ShaderTranslationData ShaderTranslationData &tr = S.value;tr = S.value;
 			if (tr.scene_uniform_buffer == 0) {
 				continue;
 			}
@@ -3328,10 +3335,9 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 
 	// Update camera uniforms and get active camera uniform buffer handle.
 	uint64_t camera_uniform_buffer = 0;
-	for (uint32_t i = 1; i < camera_next_id; ++i) {
-		if (!camera_store.has(i)) {
-			continue;
-		}
+	// for (uint32_t i = 1; i < camera_next_id; ++i) {
+	// 	if (!camera_store.has(i)) {
+	// 		continue;
 		CameraData &cam = camera_store[i];
 		update_camera_uniform(cam);
 		camera_uniform_buffer = cam.uniform_buffer;
@@ -3339,7 +3345,7 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 		break;
 	}
 	for (const KeyValue<uint32_t, CanvasItemData> &E : canvas_item_store) {
-		CanvasItemData &data = E.value;
+		const CanvasItemData CanvasItemData &data = E.value;data = E.value;
 		if (!data.visible || data.draw_cmds.is_empty()) {
 			continue;
 		}
@@ -3491,10 +3497,9 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 	// instance-transform storage buffer; first_instance = the 64-byte mat4
 	// slot of this instance in that buffer.
 	uint32_t instance_slot = 0;
-	for (uint32_t i = 1; i < instance_next_id; ++i) {
+	for (uint32_t i = 1; i < resource_next_id.load(); ++i) {
 		if (!instance_store.has(i)) {
 			continue;
-		}
 		InstanceData &inst = instance_store[i];
 		if (!inst.visible) {
 			continue;
@@ -3573,7 +3578,9 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 	frame_acquired = false;
 
 	if (p_swap_buffers && frame_drawn_callback.is_valid()) {
-		frame_drawn_callback.call();
+		Variant ret;
+		Callable::CallError ce;
+		frame_drawn_callback.callp(nullptr, 0, ret, ce);
 	}
 }
 
