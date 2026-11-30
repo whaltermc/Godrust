@@ -3338,7 +3338,7 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 
 	// Update camera uniforms and get active camera uniform buffer handle.
 	uint64_t camera_uniform_buffer = 0;
-	for (const KeyValue<uint32_t, CameraData> &E : camera_store) {
+	for (KeyValue<uint32_t, CameraData> &E : camera_store) {
 		CameraData &cam = E.value;
 		update_camera_uniform(cam);
 		camera_uniform_buffer = cam.uniform_buffer;
@@ -3489,7 +3489,6 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 		// Clear per-frame commands after submission.
 		data.draw_cmds.clear();
 	}
-	}
 
 	// --- 3D Instance Rendering ---
 	// Iterate all instances and create draw commands using their mesh buffers
@@ -3499,11 +3498,8 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 	// instance-transform storage buffer; first_instance = the 64-byte mat4
 	// slot of this instance in that buffer.
 	uint32_t instance_slot = 0;
-	for (uint32_t i = 1; i < resource_next_id.load(); ++i) {
-		if (!instance_store.has(i)) {
-			continue;
-		}
-		InstanceData &inst = instance_store[i];
+	for (KeyValue<uint32_t, InstanceData> &E : instance_store) {
+		InstanceData &inst = E.value;
 		if (!inst.visible) {
 			continue;
 		}
