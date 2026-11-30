@@ -161,6 +161,11 @@ String tablet_driver = "";
 String text_driver = "";
 String rendering_driver = "";
 String rendering_method = "";
+// wgpu backend selection (auto/vulkan/gles). Declared at file scope because
+// Main::setup() contains `goto error;` jumps: a goto must not bypass the
+// initialization of a variable still in scope at the label.
+String backend_hints = "auto,vulkan,gles";
+String default_backend = "auto";
 static int text_driver_idx = -1;
 static int display_driver_idx = -1;
 static int audio_driver_idx = -1;
@@ -1658,8 +1663,6 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 
 	// wgpu rendering backend selection: auto, vulkan, gles
 // We use rendering_method variable to store the backend choice
-String backend_hints = "auto,vulkan,gles";
-String default_backend = "auto";
 
 if (!rendering_method.is_empty()) {
 	if (rendering_method != "auto" &&
