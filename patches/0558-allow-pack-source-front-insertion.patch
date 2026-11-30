@@ -7,7 +7,7 @@ index 74c5c1c..580ae6a 100644
  }
  
 -void PackedData::add_pack_source(PackSource *p_source) {
-+void PackedData::add_pack_source(PackSource *p_source, bool p_front = false) {
++void PackedData::add_pack_source(PackSource *p_source, bool p_front) {
  	if (p_source != nullptr) {
 -		sources.push_back(p_source);
 +		if (p_front) {
