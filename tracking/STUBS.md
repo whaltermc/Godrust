@@ -62,12 +62,15 @@
 | texture_2d_set_detect_3d_callback | Rust texture | Phase 2 | stubbed (not in Godot 4.1.4 API) |
 | texture_2d_replace | Rust texture | Phase 2 | stubbed (not in Godot 4.1.4 API) |
 | free | Rust resource cleanup | Phase 2 | implemented (destroys textures/shaders/materials/meshes/instances/cameras, clears canvas commands) |
+| try_open_pack (PCK) | Rust PCK parsing + mmap + zero-copy I/O | Phase 1 | implemented (gdx_pck_open_path, gdx_pck_entry_view_at_offset, FileAccessPackRust) |
+| get_file (PCK) | Zero-copy entry access via Rust | Phase 1 | implemented (gdx_pck_entry_view_at_offset, no memcpy per file) |
+| add_pack (PCK) | Godot core patch for source ordering | Phase 1 | patch: 0558-allow-pack-source-front-insertion.patch
 | shader_create | Rust shader | Phase 3 | implemented (valid RID, WGSL shader created in shader_set_code) |
-| shader_set_code | Rust shader (GLSL->WGSL) | Phase 3 | implemented (vertex+fragment stage tracking, gfx_shader_convert + gfx_shader_create FFI) |
+| shader_set_code | Rust shader (Godot->WGSL) | Phase 3 | implemented (direct translation to WGSL via gdx_shader_translate, scene uniform buffer and bind group, render-mode metadata) |
 | shader_set_stage_count | Rust shader | Phase 3 | stubbed (not in Godot 4.1.4 API) |
 | material_create | Rust material | Phase 2 | implemented (material store, shader linking, pipeline creation) |
-| material_set_shader | Rust material | Phase 2 | implemented (links shader, creates pipeline from stages) |
-| material_set_param | Rust material | Phase 2 | implemented (stores material parameters) |
+| material_set_shader | Rust material | Phase 2 | implemented (links the translated shader, creates the material uniform buffer and the scene/texture bind groups; the pipeline is built by the renderer at draw time with the frame's surface format) |
+| material_set_param | Rust material | Phase 2 | implemented (stores material parameters, uploads value uniforms into the material uniform buffer, rebuilds the texture bind group) |
 | material_get_param | Rust material | Phase 2 | implemented (returns stored parameter) |
 | material_set_render_priority | Rust material | Phase 2 | implemented |
 | material_set_next_pass | Rust material | Phase 2 | implemented |
@@ -97,22 +100,36 @@
 
 ## draw() FFI path
 
-`draw()` flushes accumulated canvas-item draw commands to Rust via `gfx_draw_list_*`
-FFI (batched `DrawCmd` PODs, one draw list per frame). The draw list is executed
-via `gfx_draw_list_execute()` which creates a wgpu render pipeline, uploads vertex
-data, records draw calls, and submits to the queue. `begin_frame()`/`end_frame()`
-handle surface acquire/present.
+`draw()` calls `gdx_gpu_begin_frame(surface_handle)` **every frame** (returns 0
+when the surface is occluded/lost — the frame is skipped, not the loop), flushes
+accumulated canvas-item draw commands to Rust via `gfx_draw_list_*` FFI (batched
+`DrawCmd` PODs, one draw list per frame), executes via `gfx_draw_list_execute()`,
+then presents with `gdx_gpu_end_frame()` and fires the frame-drawn callback.
 
-GPU resources (pipelines, textures, vertex/index buffers) are created on-demand
-via pipeline cache keyed by (shader_handle, surface_format). A default full-screen
-triangle canvas shader is compiled at init(). Camera uniform buffers (view +
-projection matrices) are bound to each draw call.
+2D commands (cmd_type 0-5) are expanded into shared scratch vertex/index buffers
+by the Rust executor. 3D mesh instances use cmd_type == 100 with the v2 `aux`
+contract: bits 0..15 = vertex stride in bytes, bit 16 = 32-bit indices;
+`bind_group_handle` = per-frame instance-transform storage buffer (64-byte
+column-major mat4 per instance, slot in `first_instance`); the executor draws
+them with a built-in depth-tested position-only pipeline and
+`first_index..first_index+index_count`.
+
+GPU resources (pipelines, textures, buffers) are created on-demand and cached.
+A default full-screen canvas pipeline is compiled at init(). Camera uniform
+buffers (view + projection) are bound to each draw. Uncaptured wgpu errors are
+captured via `Device::on_uncaptured_error` into a log line instead of aborting.
 
 ## Why stubs remain
 
-All methods that exist in the Godot 4.1.4 RenderingServer API are implemented.
-The few remaining rows above document methods that **do not exist** in Godot 4.1.4's
-RenderingServer header — they cannot be called by Godot and cannot be implemented.
+NOT all RenderingServer methods are implemented. The rows above cover the paths
+actually exercised by the frame flush (canvas items, textures, shaders,
+materials, meshes, instances, cameras, clear color, frame callback). The
+remaining ~350 of 476 overrides are still empty no-ops, including: all
+`canvas_light_*`, `canvas_occluder_*`, `global_shader_parameter_*`,
+`environment_*`, `viewport_*`, SDFGI/voxel GI, particles, multimesh, sky,
+fog, reflection probes, and most debug/inspection getters. Godot calls them,
+they return defaults, and rendering continues — which is why stock 2D scenes
+run, but lighting/occlusion/GI features are silently absent until implemented.
 
 ## gdx_io integration
 

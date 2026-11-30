@@ -584,6 +584,7 @@ name = "gdx_gpu"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "gdx_core",
  "naga",
  "raw-window-handle",
  "wgpu",
@@ -605,6 +606,7 @@ name = "gdx_pck"
 version = "0.1.0"
 dependencies = [
  "gdx_core",
+ "libc",
  "md5",
  "soft-aes",
 ]
@@ -613,6 +615,7 @@ dependencies = [
 name = "gdx_shader"
 version = "0.1.0"
 dependencies = [
+ "gdx_core",
  "naga",
  "sha2",
 ]

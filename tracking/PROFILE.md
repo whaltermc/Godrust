@@ -1,5 +1,12 @@
 # Profiling Results: Stock 4.1.4 vs Rust wgpu Fork
 
+> STATUS: no device runs recorded yet. All rows are placeholders. Per AGENTS.md,
+> every rewrite needs a before/after benchmark on a real device — run
+> `scripts/build-android.sh`, deploy to a device, and fill these in. Rows for
+> subsystems removed from the Rust workspace (navmesh/BVH/physics/audio/text)
+> are n/a: those use the stock servers unmodified, so there is nothing to
+> benchmark against stock.
+
 ## Device: [Device Model], Android [Version], ARM64
 
 ## Microbenchmarks (ns/op)
@@ -8,20 +15,19 @@
 |-----------|-------|------|---------|
 | PCK open/parse | - | - | - |
 | PCK lookup | - | - | - |
+| PCK encrypted entry read+decrypt | - | - | - |
 | PNG decode (1024x1024) | - | - | - |
 | JPEG decode (1920x1080) | - | - | - |
-| Font load | - | - | - |
-| Font rasterize (32px) | - | - | - |
-| Navmesh pathfind (1000 polys) | - | - | - |
-| BVH insert (10000 AABBs) | - | - | - |
-| BVH query (10000 AABBs) | - | - | - |
-| BVH raycast (1000 rays) | - | - | - |
-| Physics step (100 bodies) | - | - | - |
-| Audio mix (32 ch, 48kHz) | - | - | - |
-| Text shape (100 chars) | - | - | - |
-| Glyph rasterize | - | - | - |
-| Glyph atlas pack | - | - | - |
+| WAV decode | - | - | - |
+| BC1/BC3 decode (1024x1024) | - | - | - |
+| GLSL->WGSL shader convert (cached) | - | - | - |
+| GLSL->WGSL shader convert (cold) | - | - | - |
 | Scene2D propagate (1000 nodes) | - | - | - |
+| Navmesh pathfind (1000 polys) | n/a | n/a | stock server used |
+| BVH insert/query/raycast | n/a | n/a | stock physics used |
+| Physics step (100 bodies) | n/a | n/a | stock physics used |
+| Audio mix (32 ch, 48kHz) | n/a | n/a | stock audio used |
+| Text shape / glyph rasterize | n/a | n/a | stock text server used |
 
 ## Frame Time (ms/frame)
 

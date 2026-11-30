@@ -1,6 +1,8 @@
-//! Compression decoders (zstd, deflate/zlib, gzip). Phase 1.
+//! Compression decoders (raw DEFLATE, gzip) plus PNG/JPEG/WAV/BC decoders and
+//! font rasterization. Phase 1.
 //! Buffers returned by Rust are freed by a matching `gdx_io_buffer_free`.
 //! No Godot types cross this boundary; only `#[repr(C)]` PODs and byte slices.
+//! zstd is NOT supported yet (tracked in tracking/STUBS.md).
 
 use std::slice;
 
@@ -228,10 +230,15 @@ pub unsafe extern "C" fn gdx_io_wav_decode(
             input[pos + 7],
         ]);
         let chunk_data_start = pos + 8;
+        // A chunk may claim more bytes than the buffer holds (truncated or
+        // malformed WAV): clamp every read to min(chunk_end, input.len()).
+        let chunk_end = chunk_data_start
+            .saturating_add(chunk_size as usize)
+            .min(input_len);
 
         match chunk_id {
             b"fmt " => {
-                if chunk_size < 16 {
+                if chunk_size < 16 || chunk_data_start + 16 > chunk_end {
                     return IoError::Corrupt as i32;
                 }
                 let fmt_pos = chunk_data_start;
@@ -257,11 +264,9 @@ pub unsafe extern "C" fn gdx_io_wav_decode(
             _ => {}
         }
 
-        pos = chunk_data_start + chunk_size as usize;
-        // Chunks are word-aligned
-        if chunk_size % 2 == 1 {
-            pos += 1;
-        }
+        pos = chunk_data_start
+            .saturating_add(chunk_size as usize)
+            .saturating_add((chunk_size % 2) as usize); // chunks are word-aligned
     }
 
     let data_start = match data_offset {
@@ -692,7 +697,7 @@ mod tests {
         // JPEG is lossy: allow small per-channel tolerance.
         let mut max_diff = 0u32;
         for (a, b) in got.iter().zip(rgba.iter()) {
-            let d = (*a as i32 - *b as i32).abs() as u32;
+            let d = (*a as i32 - *b as i32).unsigned_abs();
             if d > max_diff {
                 max_diff = d;
             }
@@ -755,7 +760,7 @@ mod tests {
         let pcm: [u8; 4] = [0x80, 0x00, 0x7F, 0x00];
 
         let byte_rate = sample_rate * channels as u32 * bits_per_sample as u32 / 8;
-        let block_align = channels as u16 * bits_per_sample as u16 / 8;
+        let block_align = channels * bits_per_sample / 8;
         let data_chunk_size = pcm.len() as u32;
         let fmt_chunk_size = 16u32;
         let riff_size = 4 + 8 + fmt_chunk_size + 8 + data_chunk_size;
@@ -848,6 +853,47 @@ mod tests {
                 )
             },
             IoError::BadMagic as i32
+        );
+        assert!(out_ptr.is_null());
+    }
+
+    #[test]
+    fn wav_truncated_fmt_chunk_rejected() {
+        // RIFF/WAVE with a fmt chunk that claims 0xFFFF bytes while the buffer
+        // ends 4 bytes into the chunk: must return an error, never panic.
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&0xFFFF_0000u32.to_le_bytes()); // riff size (unused here)
+        wav.extend_from_slice(b"WAVE");
+        // A LIST chunk pushes the file past the 44-byte minimum header check.
+        wav.extend_from_slice(b"LIST");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&[0u8; 16]);
+        // fmt chunk claiming 0xFFFF bytes, but only 4 bytes follow.
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&0xFFFFu32.to_le_bytes());
+        wav.extend_from_slice(&[0u8; 4]);
+
+        let mut out_ptr: *mut u8 = std::ptr::null_mut();
+        let mut out_len: usize = 0;
+        let mut out_sr: u32 = 0;
+        let mut out_ch: u32 = 0;
+        let mut out_bps: u32 = 0;
+        let rc = unsafe {
+            gdx_io_wav_decode(
+                wav.as_ptr(),
+                wav.len(),
+                &mut out_ptr,
+                &mut out_len,
+                &mut out_sr,
+                &mut out_ch,
+                &mut out_bps,
+            )
+        };
+        assert_eq!(
+            rc,
+            IoError::Corrupt as i32,
+            "truncated fmt must be rejected"
         );
         assert!(out_ptr.is_null());
     }

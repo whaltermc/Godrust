@@ -1,6 +1,9 @@
 //! Shared handle and POD types, plus scene-tree hot paths (batch 2D transform
 //! propagation). Keep this crate dependency-free.
 
+pub mod shader;
+pub mod thread_pool;
+
 /// Opaque resource id. Mirrors Godot's RID (u64).
 #[repr(transparent)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -236,8 +239,8 @@ impl Scene2D {
 }
 
 // ---------------------------------------------------------------------------
-// FFI: Scene2D hot path. Only gdx_ffi exports the C ABI; these are plain
-// internal functions wrapped there.
+// Scene2D hot path: plain internal Rust API for future wiring. Nothing here
+// exports the C ABI; only gdx_ffi may wrap these behind extern "C".
 // ---------------------------------------------------------------------------
 
 type Scene2DMap = std::collections::HashMap<u64, Scene2D>;
@@ -264,10 +267,8 @@ pub enum SceneError {
 }
 
 /// Create a Scene2D graph. Returns a handle or 0 on failure.
-///
-/// # Safety
 /// Caller must eventually call `gfx_scene2d_destroy`.
-pub unsafe extern "C" fn gfx_scene2d_create() -> u64 {
+pub fn gfx_scene2d_create() -> u64 {
     let handle = next_scene_handle();
     scenes().lock().unwrap().insert(handle, Scene2D::default());
     handle
@@ -275,18 +276,16 @@ pub unsafe extern "C" fn gfx_scene2d_create() -> u64 {
 
 /// Destroy a Scene2D graph.
 ///
-/// # Safety
 /// `handle` must have been returned by `gfx_scene2d_create`.
-pub unsafe extern "C" fn gfx_scene2d_destroy(handle: u64) {
+pub fn gfx_scene2d_destroy(handle: u64) {
     scenes().lock().unwrap().remove(&handle);
 }
 
 /// Add a node under `parent` (-1 for the scene root). Returns the node id
 /// (>= 0) or a negative `SceneError`.
 ///
-/// # Safety
 /// `handle` must be valid.
-pub unsafe extern "C" fn gfx_scene2d_add_node(handle: u64, parent: i32) -> i32 {
+pub fn gfx_scene2d_add_node(handle: u64, parent: i32) -> i32 {
     let mut scenes = match scenes().lock() {
         Ok(s) => s,
         Err(_) => return SceneError::InvalidHandle as i32,
@@ -299,9 +298,8 @@ pub unsafe extern "C" fn gfx_scene2d_add_node(handle: u64, parent: i32) -> i32 {
 
 /// Remove a node and its descendants. Returns 0 on success.
 ///
-/// # Safety
 /// `handle` must be valid.
-pub unsafe extern "C" fn gfx_scene2d_remove_node(handle: u64, node: i32) -> i32 {
+pub fn gfx_scene2d_remove_node(handle: u64, node: i32) -> i32 {
     if node < 0 {
         return SceneError::InvalidNode as i32;
     }
@@ -322,14 +320,11 @@ pub unsafe extern "C" fn gfx_scene2d_remove_node(handle: u64, node: i32) -> i32 
 }
 
 /// Set a node's local transform and mark it dirty for the next propagate.
-///
-/// # Safety
-/// `xf` must be a valid readable pointer.
-pub unsafe extern "C" fn gfx_scene2d_set_local(handle: u64, node: i32, xf: *const Xform2D) -> i32 {
-    if xf.is_null() || node < 0 {
+pub fn gfx_scene2d_set_local(handle: u64, node: i32, xf: &Xform2D) -> i32 {
+    if node < 0 {
         return SceneError::InvalidNode as i32;
     }
-    let xf = unsafe { *xf };
+    let xf = *xf;
     let mut scenes = match scenes().lock() {
         Ok(s) => s,
         Err(_) => return SceneError::InvalidHandle as i32,
@@ -347,11 +342,8 @@ pub unsafe extern "C" fn gfx_scene2d_set_local(handle: u64, node: i32, xf: *cons
 }
 
 /// Read a node's global (world) transform.
-///
-/// # Safety
-/// `out` must be a valid writable pointer.
-pub unsafe extern "C" fn gfx_scene2d_get_global(handle: u64, node: i32, out: *mut Xform2D) -> i32 {
-    if out.is_null() || node < 0 {
+pub fn gfx_scene2d_get_global(handle: u64, node: i32, out: &mut Xform2D) -> i32 {
+    if node < 0 {
         return SceneError::InvalidNode as i32;
     }
     let scenes = match scenes().lock() {
@@ -364,7 +356,7 @@ pub unsafe extern "C" fn gfx_scene2d_get_global(handle: u64, node: i32, out: *mu
     };
     match scene.nodes.get(node as usize) {
         Some(n) if scene.node_alive(node as u32) => {
-            unsafe { *out = n.global };
+            *out = n.global;
             SceneError::Ok as i32
         }
         _ => SceneError::InvalidNode as i32,
@@ -374,9 +366,8 @@ pub unsafe extern "C" fn gfx_scene2d_get_global(handle: u64, node: i32, out: *mu
 /// Propagate all dirty local transforms to globals. Returns the number of
 /// nodes updated (0 when nothing was dirty).
 ///
-/// # Safety
 /// `handle` must be valid.
-pub unsafe extern "C" fn gfx_scene2d_propagate(handle: u64) -> i32 {
+pub fn gfx_scene2d_propagate(handle: u64) -> i32 {
     let mut scenes = match scenes().lock() {
         Ok(s) => s,
         Err(_) => return SceneError::InvalidHandle as i32,
@@ -389,9 +380,8 @@ pub unsafe extern "C" fn gfx_scene2d_propagate(handle: u64) -> i32 {
 
 /// Number of live nodes in the scene.
 ///
-/// # Safety
 /// `handle` must be valid.
-pub unsafe extern "C" fn gfx_scene2d_node_count(handle: u64) -> i32 {
+pub fn gfx_scene2d_node_count(handle: u64) -> i32 {
     let scenes = match scenes().lock() {
         Ok(s) => s,
         Err(_) => return SceneError::InvalidHandle as i32,
@@ -429,129 +419,187 @@ mod tests {
 
     #[test]
     fn scene2d_global_composition() {
-        let h = unsafe { gfx_scene2d_create() };
+        let h = gfx_scene2d_create();
         assert_ne!(h, 0);
 
-        let parent = unsafe { gfx_scene2d_add_node(h, -1) };
-        let child = unsafe { gfx_scene2d_add_node(h, parent) };
-        let grandchild = unsafe { gfx_scene2d_add_node(h, child) };
+        let parent = gfx_scene2d_add_node(h, -1);
+        let child = gfx_scene2d_add_node(h, parent);
+        let grandchild = gfx_scene2d_add_node(h, child);
         assert!(parent >= 0 && child >= 0 && grandchild >= 0);
 
         // parent: translate (10, 5); child: translate (1, 2); grandchild: identity.
-        unsafe { gfx_scene2d_set_local(h, parent, &xf(1.0, 0.0, 0.0, 1.0, 10.0, 5.0)) };
-        unsafe { gfx_scene2d_set_local(h, child, &xf(1.0, 0.0, 0.0, 1.0, 1.0, 2.0)) };
+        gfx_scene2d_set_local(h, parent, &xf(1.0, 0.0, 0.0, 1.0, 10.0, 5.0));
+        gfx_scene2d_set_local(h, child, &xf(1.0, 0.0, 0.0, 1.0, 1.0, 2.0));
 
-        let updated = unsafe { gfx_scene2d_propagate(h) };
+        let updated = gfx_scene2d_propagate(h);
         // The walk from the dirty parent covers the whole subtree:
         // parent + child + grandchild (whose global depends on the parent).
         assert_eq!(updated, 3, "dirty parent covers its subtree, got {updated}");
 
         let mut g = Xform2D::IDENTITY;
         assert_eq!(
-            unsafe { gfx_scene2d_get_global(h, child, &mut g) },
+            gfx_scene2d_get_global(h, child, &mut g),
             SceneError::Ok as i32
         );
         assert!((g.tx - 11.0).abs() < 1e-6 && (g.ty - 7.0).abs() < 1e-6);
 
         // A second parent change must again cover the whole subtree.
-        unsafe { gfx_scene2d_set_local(h, parent, &xf(1.0, 0.0, 0.0, 1.0, 20.0, 5.0)) };
-        let updated = unsafe { gfx_scene2d_propagate(h) };
+        gfx_scene2d_set_local(h, parent, &xf(1.0, 0.0, 0.0, 1.0, 20.0, 5.0));
+        let updated = gfx_scene2d_propagate(h);
         assert!(
             updated >= 3,
             "subtree walk must cover grandchild, got {updated}"
         );
-        unsafe { gfx_scene2d_get_global(h, grandchild, &mut g) };
+        gfx_scene2d_get_global(h, grandchild, &mut g);
         assert!((g.tx - 21.0).abs() < 1e-6 && (g.ty - 7.0).abs() < 1e-6);
 
         // Nothing dirty now.
-        assert_eq!(unsafe { gfx_scene2d_propagate(h) }, 0);
+        assert_eq!(gfx_scene2d_propagate(h), 0);
 
-        unsafe { gfx_scene2d_destroy(h) };
+        gfx_scene2d_destroy(h);
     }
 
     #[test]
     fn scene2d_dirty_parent_and_child_single_walk() {
-        let h = unsafe { gfx_scene2d_create() };
+        let h = gfx_scene2d_create();
         assert_ne!(h, 0);
-        let parent = unsafe { gfx_scene2d_add_node(h, -1) };
-        let child = unsafe { gfx_scene2d_add_node(h, parent) };
+        let parent = gfx_scene2d_add_node(h, -1);
+        let child = gfx_scene2d_add_node(h, parent);
 
-        unsafe { gfx_scene2d_set_local(h, parent, &xf(2.0, 0.0, 0.0, 2.0, 0.0, 0.0)) };
-        unsafe { gfx_scene2d_set_local(h, child, &xf(1.0, 0.0, 0.0, 1.0, 3.0, 0.0)) };
-        let updated = unsafe { gfx_scene2d_propagate(h) };
+        gfx_scene2d_set_local(h, parent, &xf(2.0, 0.0, 0.0, 2.0, 0.0, 0.0));
+        gfx_scene2d_set_local(h, child, &xf(1.0, 0.0, 0.0, 1.0, 3.0, 0.0));
+        let updated = gfx_scene2d_propagate(h);
         assert_eq!(updated, 2);
 
         let mut g = Xform2D::IDENTITY;
-        unsafe { gfx_scene2d_get_global(h, child, &mut g) };
+        gfx_scene2d_get_global(h, child, &mut g);
         // parent scale 2 * child translate 3 = 6.
         assert!((g.tx - 6.0).abs() < 1e-6, "tx = {}", g.tx);
 
-        unsafe { gfx_scene2d_destroy(h) };
+        gfx_scene2d_destroy(h);
     }
 
     #[test]
     fn scene2d_remove_subtree() {
-        let h = unsafe { gfx_scene2d_create() };
+        let h = gfx_scene2d_create();
         assert_ne!(h, 0);
-        let parent = unsafe { gfx_scene2d_add_node(h, -1) };
-        let child = unsafe { gfx_scene2d_add_node(h, parent) };
-        let _grand = unsafe { gfx_scene2d_add_node(h, child) };
-        assert_eq!(unsafe { gfx_scene2d_node_count(h) }, 3);
+        let parent = gfx_scene2d_add_node(h, -1);
+        let child = gfx_scene2d_add_node(h, parent);
+        let _grand = gfx_scene2d_add_node(h, child);
+        assert_eq!(gfx_scene2d_node_count(h), 3);
 
-        assert_eq!(
-            unsafe { gfx_scene2d_remove_node(h, child) },
-            SceneError::Ok as i32
-        );
-        assert_eq!(unsafe { gfx_scene2d_node_count(h) }, 1);
+        assert_eq!(gfx_scene2d_remove_node(h, child), SceneError::Ok as i32);
+        assert_eq!(gfx_scene2d_node_count(h), 1);
 
         let mut g = Xform2D::IDENTITY;
         assert_eq!(
-            unsafe { gfx_scene2d_get_global(h, child, &mut g) },
+            gfx_scene2d_get_global(h, child, &mut g),
             SceneError::InvalidNode as i32
         );
         assert_eq!(
-            unsafe { gfx_scene2d_get_global(h, parent, &mut g) },
+            gfx_scene2d_get_global(h, parent, &mut g),
             SceneError::Ok as i32
         );
 
         // Slot reuse: add after remove reuses the freed id.
-        let reused = unsafe { gfx_scene2d_add_node(h, parent) };
+        let reused = gfx_scene2d_add_node(h, parent);
         assert!(reused >= 0);
-        unsafe { gfx_scene2d_destroy(h) };
+        gfx_scene2d_destroy(h);
     }
 
     #[test]
     fn scene2d_invalid_inputs() {
-        let h = unsafe { gfx_scene2d_create() };
+        let h = gfx_scene2d_create();
         assert_ne!(h, 0);
 
         // Parent must exist.
-        assert_eq!(unsafe { gfx_scene2d_add_node(h, 42) }, -1);
+        assert_eq!(gfx_scene2d_add_node(h, 42), -1);
 
         let mut g = Xform2D::IDENTITY;
         assert_eq!(
-            unsafe { gfx_scene2d_get_global(h, 42, &mut g) },
+            gfx_scene2d_get_global(h, 42, &mut g),
             SceneError::InvalidNode as i32
         );
         assert_eq!(
-            unsafe { gfx_scene2d_set_local(h, 42, &g) },
+            gfx_scene2d_set_local(h, 42, &g),
             SceneError::InvalidNode as i32
         );
         assert_eq!(
-            unsafe { gfx_scene2d_remove_node(h, 42) },
+            gfx_scene2d_remove_node(h, 42),
             SceneError::InvalidNode as i32
         );
 
         // Bad handle.
         assert_eq!(
-            unsafe { gfx_scene2d_add_node(9999, -1) },
+            gfx_scene2d_add_node(9999, -1),
             SceneError::InvalidHandle as i32
         );
         assert_eq!(
-            unsafe { gfx_scene2d_propagate(9999) },
+            gfx_scene2d_propagate(9999),
             SceneError::InvalidHandle as i32
         );
 
-        unsafe { gfx_scene2d_destroy(h) };
+        gfx_scene2d_destroy(h);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Logging: process-wide sink shared by every crate. gdx_ffi installs a host
+// callback (gdx_set_log_callback) that routes messages to Godot's print
+// channel; until one is installed messages go to stderr. Dependency-free so
+// gdx_gpu and gdx_ffi can both use it (docs/FFI.md rule 5).
+// ---------------------------------------------------------------------------
+use std::sync::Mutex;
+
+type LogFn = fn(&str);
+static LOG_SINK: Mutex<Option<LogFn>> = Mutex::new(None);
+
+/// Install the log sink (called once by gdx_ffi at init). Returns false if a
+/// sink is already installed.
+pub fn install_log_sink(f: LogFn) -> bool {
+    let mut slot = match LOG_SINK.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if slot.is_some() {
+        return false;
+    }
+    *slot = Some(f);
+    true
+}
+
+/// Route a diagnostic message to the installed sink, or stderr. Never panics.
+pub fn log(msg: &str) {
+    let sink = match LOG_SINK.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    match *sink {
+        Some(f) => f(msg),
+        None => eprintln!("gdx: {msg}"),
+    }
+}
+
+// Re-export thread pool types
+pub use thread_pool::{global_pool, init_global_pool, JobHandle, ThreadPool};
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    #[test]
+    fn log_never_panics_and_falls_back_to_stderr() {
+        // No sink installed: must go to stderr without panicking.
+        log("uninstalled sink message");
+        // A sink that does not reenter the lock must receive the message.
+        static RECEIVED: Mutex<Option<String>> = Mutex::new(None);
+        fn sink(msg: &str) {
+            let mut g = RECEIVED.lock().unwrap();
+            *g = Some(msg.to_string());
+        }
+        assert!(install_log_sink(sink), "fresh sink installs");
+        assert!(!install_log_sink(sink), "second install is refused");
+        log("routed message");
+        assert_eq!(RECEIVED.lock().unwrap().as_deref(), Some("routed message"));
     }
 }

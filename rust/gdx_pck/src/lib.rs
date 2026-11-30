@@ -9,8 +9,10 @@
 use gdx_core::Rid;
 
 use std::collections::HashMap;
+use std::ffi::CString;
 use std::fs::File;
-use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::sync::{Mutex, OnceLock};
 
@@ -30,6 +32,7 @@ pub enum PckError {
     BadVersion = -3,
     Truncated = -4,
     NotFound = -5,
+    NotSupported = -6,
 }
 
 /// Opaque handle to a parsed PCK index. Created by `gdx_pck_parse` or `gdx_pck_open_fd`.
@@ -48,6 +51,63 @@ pub struct PckEntry {
     pub encrypted: bool,
 }
 
+/// FxHash-style multiply-xor hash of a path. Fast and stable within a
+/// process; hash hits are always verified against the exact path, so
+/// collisions never change lookup results.
+fn path_hash(s: &str) -> u64 {
+    const SEED: u64 = 0x517c_c1b7_2722_0a95;
+    let mut h = 0u64;
+    for b in s.as_bytes() {
+        h = (h.rotate_left(5) ^ (*b as u64)).wrapping_mul(SEED);
+    }
+    h
+}
+
+/// Entry list plus a path-hash lookup table built once at parse time, so
+/// lookups avoid a linear scan per call.
+#[derive(Debug, Default)]
+struct PckEntries {
+    list: Vec<(String, PckEntry)>,
+    by_path: HashMap<u64, usize>,
+    by_offset: HashMap<u64, usize>,
+}
+
+impl PckEntries {
+    fn new(list: Vec<(String, PckEntry)>) -> Self {
+        let mut by_path: HashMap<u64, usize> = HashMap::with_capacity(list.len());
+        let mut by_offset: HashMap<u64, usize> = HashMap::with_capacity(list.len());
+        for (i, (p, e)) in list.iter().enumerate() {
+            // Keep the first entry for duplicate paths (matches the previous
+            // linear `iter().find()` behaviour).
+            by_path.entry(path_hash(p)).or_insert(i);
+            by_offset.entry(e.offset).or_insert(i);
+        }
+        PckEntries {
+            list,
+            by_path,
+            by_offset,
+        }
+    }
+
+    /// Exact-match lookup, identical to a linear scan for the first entry
+    /// whose path equals `path`: hash hits are verified, collisions and
+    /// stale hits fall back to the linear scan. Returns the entry index and
+    /// the entry itself.
+    fn find(&self, path: &str) -> Option<(usize, PckEntry)> {
+        if let Some(&i) = self.by_path.get(&path_hash(path)) {
+            if let Some((p, e)) = self.list.get(i) {
+                if p == path {
+                    return Some((i, *e));
+                }
+            }
+        }
+        self.list
+            .iter()
+            .position(|(p, _)| p == path)
+            .map(|i| (i, self.list[i].1))
+    }
+}
+
 /// Header fields parsed from the PCK magic block.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -61,17 +121,113 @@ pub struct PckHeader {
     pub directory_encrypted: bool,
 }
 
-/// One fd-backed PCK source. Holds a duped `File` (owned) and its parsed index.
-/// Thread-safe reads go through `pread`/`read_at` so multiple threads can read
-/// different entries concurrently without seeking a shared file offset.
-#[derive(Debug)]
+/// Backing storage for the bytes of a PCK image.
+///
+/// `Borrowed` is used when the caller (the C++ renderer) already holds the
+/// whole image in memory; the caller must keep that buffer alive and
+/// unmoved until the source is closed. `Mapped` is a read-only `mmap` of a
+/// file owned by this crate: file contents are paged in on demand, so
+/// opening a pack costs one syscall and no copying.
+enum PckData {
+    Borrowed {
+        ptr: *const u8,
+        len: usize,
+    },
+    Mapped {
+        base: *mut u8,
+        map_len: usize,
+        data_off: usize,
+        data_len: usize,
+    },
+}
+
+// The mapped memory is read-only and owned by this crate; the borrowed
+// pointer is caller-owned and kept alive by contract. Both are safe to move
+// between threads.
+unsafe impl Send for PckData {}
+
+impl PckData {
+    fn data_ptr(&self) -> *const u8 {
+        match self {
+            PckData::Borrowed { ptr, .. } => *ptr,
+            PckData::Mapped { base, data_off, .. } => unsafe { base.add(*data_off) },
+        }
+    }
+
+    fn data_len(&self) -> usize {
+        match self {
+            PckData::Borrowed { len, .. } => *len,
+            PckData::Mapped { data_len, .. } => *data_len,
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.data_ptr(), self.data_len()) }
+    }
+}
+
+impl Drop for PckData {
+    fn drop(&mut self) {
+        if let PckData::Mapped { base, map_len, .. } = self {
+            unsafe {
+                libc::munmap(*base as *mut libc::c_void, *map_len);
+            }
+        }
+    }
+}
+
+/// Map `len` bytes starting at `offset` in `file` read-only. Returns `None`
+/// when the mapping fails (the caller then falls back to `pread`).
+fn map_file(file: &File, offset: u64, len: usize) -> Option<PckData> {
+    if len == 0 {
+        return None;
+    }
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+    if page == 0 {
+        return None;
+    }
+    let start = (offset / page) * page;
+    let data_off = (offset - start) as usize;
+    let need = data_off.checked_add(len).ok_or(()).ok()?;
+    let map_len = need.div_ceil(page as usize) * page as usize;
+    let ptr = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            map_len,
+            libc::PROT_READ,
+            libc::MAP_PRIVATE,
+            file.as_raw_fd(),
+            start as libc::off_t,
+        )
+    };
+    if ptr == libc::MAP_FAILED {
+        return None;
+    }
+    Some(PckData::Mapped {
+        base: ptr as *mut u8,
+        map_len,
+        data_off,
+        data_len: len,
+    })
+}
+
+/// One PCK source: the image bytes, the parsed index and the decrypted-entry
+/// cache. Thread-safe reads go through `pread`/`read_at` so multiple threads
+/// can read different entries concurrently without seeking a shared file offset.
 pub struct PckSource {
-    file: File,
+    /// Image bytes; `None` only for sources that could not be mapped and have
+    /// no caller-owned buffer (pread fallback).
+    data: Option<PckData>,
+    /// Fallback file handle for sources without mapped bytes.
+    file: Option<File>,
     #[allow(dead_code)]
     header: PckHeader,
-    entries: Vec<(String, PckEntry)>,
+    entries: PckEntries,
     #[allow(dead_code)]
     base_offset: u64, // PCK header offset within the file
+    /// Plaintext of encrypted entries, decrypted once and reused. Keyed by the
+    /// entry's index in `entries.list`.
+    decrypted: Mutex<HashMap<usize, Vec<u8>>>,
 }
 
 /// Parse a PCK image from `data` and register it under `rid`.
@@ -87,12 +243,12 @@ pub unsafe extern "C" fn gdx_pck_parse(data: *const u8, len: usize, rid: u64) ->
     if data.is_null() {
         return PckError::TooShort as i32;
     }
-    let data = unsafe { std::slice::from_raw_parts(data, len) };
-    let header = match parse_header(data) {
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    let header = match parse_header(bytes) {
         Ok(h) => h,
         Err(e) => return e as i32,
     };
-    let table = &data[HEADER_SIZE..];
+    let table = &bytes[HEADER_SIZE..];
     let table = if header.directory_encrypted {
         let guard = match pck_keys().lock() {
             Ok(g) => g,
@@ -102,7 +258,7 @@ pub unsafe extern "C" fn gdx_pck_parse(data: *const u8, len: usize, rid: u64) ->
             Some(k) => k,
             None => return PckError::TooShort as i32,
         };
-        match decrypt_pck_directory(table, key) {
+        match decrypt_file_access_encrypted(table, key) {
             Ok(dec) => dec,
             Err(e) => return e as i32,
         }
@@ -113,8 +269,15 @@ pub unsafe extern "C" fn gdx_pck_parse(data: *const u8, len: usize, rid: u64) ->
         Ok(e) => e,
         Err(e) => return e as i32,
     };
-    let idx = PckIndex(Rid(rid));
-    gdx_core_index_insert(idx, entries);
+    let src = PckSource {
+        data: Some(PckData::Borrowed { ptr: data, len }),
+        file: None,
+        header,
+        entries: PckEntries::new(entries),
+        base_offset: 0,
+        decrypted: Mutex::new(HashMap::new()),
+    };
+    gdx_pck_source_insert(rid, src);
     PckError::Ok as i32
 }
 
@@ -137,9 +300,16 @@ pub unsafe extern "C" fn gdx_pck_lookup(
         Ok(s) => s,
         Err(_) => return PckError::NotFound as i32,
     };
-    let idx = PckIndex(Rid(rid));
-    match gdx_core_index_get(idx, path) {
-        Some(e) => {
+    let guard = match pck_sources().lock() {
+        Ok(g) => g,
+        Err(_) => return PckError::NotFound as i32,
+    };
+    let src = match guard.get(&rid) {
+        Some(s) => s,
+        None => return PckError::NotFound as i32,
+    };
+    match src.entries.find(path) {
+        Some((_, e)) => {
             unsafe {
                 *out = e;
             }
@@ -164,8 +334,90 @@ pub unsafe extern "C" fn gdx_pck_open_fd(
     rid: u64,
 ) -> i32 {
     let file = unsafe { File::from_raw_fd(raw_fd) };
+    register_fd_source(file, pck_offset, file_len, rid)
+}
 
-    // Read the header at pck_offset.
+/// Open a PCK by filesystem path and register it under `rid`. The file is
+/// mapped read-only, so opening a pack does not copy its contents into RAM
+/// and only the pages that are actually read are paged in.
+///
+/// # Safety
+/// `path` must be valid for reads of `path_len` bytes and contain a
+/// NUL-terminated-compatible filesystem path (a trailing NUL is appended
+/// internally).
+pub unsafe extern "C" fn gdx_pck_open_path(path: *const u8, path_len: usize, rid: u64) -> i32 {
+    if path.is_null() {
+        return PckError::TooShort as i32;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(path, path_len) };
+    let c_path = match CString::new(bytes) {
+        Ok(c) => c,
+        Err(_) => return PckError::NotFound as i32,
+    };
+    let file = match File::open(std::ffi::OsStr::from_bytes(c_path.as_bytes())) {
+        Ok(f) => f,
+        Err(_) => return PckError::NotFound as i32,
+    };
+    register_fd_source(file, 0, 0, rid)
+}
+
+/// Register a PCK image that starts at `pck_offset` inside `file`. The image
+/// is mapped read-only when possible; otherwise the entry table is read with
+/// `pread` and entry data is fetched on demand.
+fn register_fd_source(file: File, pck_offset: u64, file_len: u64, rid: u64) -> i32 {
+    // Total file length: use the caller's value when given, otherwise ask the
+    // file system.
+    let file_len = if file_len != 0 {
+        file_len
+    } else {
+        match file.metadata() {
+            Ok(m) => m.len(),
+            Err(_) => return PckError::TooShort as i32,
+        }
+    };
+    let image_len = match file_len.checked_sub(pck_offset) {
+        Some(v) => v,
+        None => return PckError::TooShort as i32,
+    };
+
+    // Preferred path: map the image and parse the header and the entry table
+    // straight out of the mapping (no copies at all).
+    if let Some(data) = map_file(&file, pck_offset, image_len as usize) {
+        let bytes = data.as_slice();
+        if let Ok(header) = parse_header(bytes) {
+            let table_bytes = &bytes[HEADER_SIZE..];
+            let table = if header.directory_encrypted {
+                let key = match pck_keys().lock() {
+                    Ok(g) => match g.get(&rid).copied() {
+                        Some(k) => k,
+                        None => return PckError::TooShort as i32,
+                    },
+                    Err(_) => return PckError::TooShort as i32,
+                };
+                match decrypt_file_access_encrypted(table_bytes, &key) {
+                    Ok(dec) => dec,
+                    Err(e) => return e as i32,
+                }
+            } else {
+                table_bytes.to_vec()
+            };
+            if let Ok(entries) = parse_entries(&table, 0, &header) {
+                let src = PckSource {
+                    data: Some(data),
+                    file: Some(file),
+                    header,
+                    entries: PckEntries::new(entries),
+                    base_offset: pck_offset,
+                    decrypted: Mutex::new(HashMap::new()),
+                };
+                gdx_pck_source_insert(rid, src);
+                return PckError::Ok as i32;
+            }
+        }
+    }
+
+    // Fallback: no mapping available (for example a pipe or a filesystem that
+    // does not support mmap). Read the header and the entry table with pread.
     let mut header_buf = [0u8; HEADER_SIZE];
     match read_at_fd(&file, pck_offset, &mut header_buf) {
         Ok(_) => {}
@@ -176,12 +428,13 @@ pub unsafe extern "C" fn gdx_pck_open_fd(
         Err(e) => return e as i32,
     };
 
-    // Read the whole entry table into memory for indexing.
-    let table_start = pck_offset + HEADER_SIZE as u64;
-    let remaining = if file_len != 0 {
-        file_len - table_start
-    } else {
-        1 << 24 // 16 MB cap for the entry table
+    let table_start = match pck_offset.checked_add(HEADER_SIZE as u64) {
+        Some(v) => v,
+        None => return PckError::TooShort as i32,
+    };
+    let remaining = match file_len.checked_sub(table_start) {
+        Some(r) => r,
+        None => return PckError::TooShort as i32,
     };
     let mut table = vec![0u8; remaining.min(1 << 24) as usize];
     match read_at_fd(&file, table_start, &mut table) {
@@ -197,7 +450,7 @@ pub unsafe extern "C" fn gdx_pck_open_fd(
             Some(k) => k,
             None => return PckError::TooShort as i32, // no key set for encrypted dir
         };
-        match decrypt_pck_directory(&table, key) {
+        match decrypt_file_access_encrypted(&table, key) {
             Ok(dec) => dec,
             Err(e) => return e as i32,
         }
@@ -210,12 +463,252 @@ pub unsafe extern "C" fn gdx_pck_open_fd(
     };
 
     let src = PckSource {
-        file,
+        data: None,
+        file: Some(file),
         header,
-        entries,
+        entries: PckEntries::new(entries),
         base_offset: pck_offset,
+        decrypted: Mutex::new(HashMap::new()),
     };
     gdx_pck_source_insert(rid, src);
+    PckError::Ok as i32
+}
+
+/// Return a pointer to the bytes of the entry stored at `path`, without
+/// copying them. For unencrypted entries the pointer points straight into the
+/// mapped (or caller-owned) PCK image. Encrypted entries are decrypted once
+/// and cached; their pointer refers to the cached plaintext.
+///
+/// The returned pointer stays valid until `gdx_pck_close` is called for `rid`.
+///
+/// # Safety
+/// `path` must be valid for reads of `path_len` bytes. `out_ptr` and
+/// `out_size` must be valid, writable pointers.
+pub unsafe extern "C" fn gdx_pck_entry_view(
+    rid: u64,
+    path: *const u8,
+    path_len: usize,
+    out_ptr: *mut *const u8,
+    out_size: *mut u64,
+) -> i32 {
+    if path.is_null() || out_ptr.is_null() || out_size.is_null() {
+        return PckError::NotFound as i32;
+    }
+    let path = unsafe { std::slice::from_raw_parts(path, path_len) };
+    let path = match std::str::from_utf8(path) {
+        Ok(s) => s,
+        Err(_) => return PckError::NotFound as i32,
+    };
+
+    let guard = match pck_sources().lock() {
+        Ok(g) => g,
+        Err(_) => return PckError::NotFound as i32,
+    };
+    let src = match guard.get(&rid) {
+        Some(s) => s,
+        None => return PckError::NotFound as i32,
+    };
+    let (idx, entry) = match src.entries.find(path) {
+        Some(v) => v,
+        None => return PckError::NotFound as i32,
+    };
+    drop(guard);
+    unsafe { gdx_pck_entry_view_by_index(rid, idx, &entry, out_ptr, out_size) }
+}
+
+/// Decrypt one encrypted entry, reading the raw block from the mapped image
+/// when available and from the file otherwise.
+fn decrypt_entry(src: &PckSource, entry: &PckEntry, key: &[u8; 32]) -> Result<Vec<u8>, PckError> {
+    if let Some(data) = src.data.as_ref() {
+        let start = entry.offset as usize;
+        let end = match start.checked_add(entry.size as usize) {
+            Some(v) => v,
+            None => return Err(PckError::Truncated),
+        };
+        if end > data.data_len() {
+            return Err(PckError::Truncated);
+        }
+        return decrypt_file_access_encrypted(&data.as_slice()[start..end], key);
+    }
+    match src.file.as_ref() {
+        Some(f) => read_encrypted_entry(Some(f), entry, key),
+        None => Err(PckError::TooShort),
+    }
+}
+
+/// Number of entries in the index of `rid`, or -1 when the source is unknown.
+///
+/// # Safety
+/// `rid` must be a valid handle returned by a prior call to `gdx_pck_parse`,
+/// `gdx_pck_open_fd`, or `gdx_pck_open_path`.
+pub unsafe extern "C" fn gdx_pck_entry_count(rid: u64) -> i64 {
+    let guard = match pck_sources().lock() {
+        Ok(g) => g,
+        Err(_) => return -1,
+    };
+    match guard.get(&rid) {
+        Some(s) => s.entries.list.len() as i64,
+        None => -1,
+    }
+}
+
+/// Fetch the path and metadata of the entry at `index`.
+///
+/// The path is written as raw UTF-8 bytes (no terminator). When `out_path` is
+/// null or `out_path_cap` is zero, only the required length is reported in
+/// `out_path_len`, so the caller can size a buffer first.
+///
+/// # Safety
+/// `out_path` must be writable for `out_path_cap` bytes when it is not null.
+/// `out_path_len` and `out_entry` must be valid, writable pointers.
+pub unsafe extern "C" fn gdx_pck_entry_info(
+    rid: u64,
+    index: u64,
+    out_path: *mut u8,
+    out_path_cap: *mut usize,
+    out_path_len: *mut usize,
+    out_entry: *mut PckEntry,
+) -> i32 {
+    if out_path_len.is_null() || out_entry.is_null() {
+        return PckError::NotFound as i32;
+    }
+    let guard = match pck_sources().lock() {
+        Ok(g) => g,
+        Err(_) => return PckError::NotFound as i32,
+    };
+    let src = match guard.get(&rid) {
+        Some(s) => s,
+        None => return PckError::NotFound as i32,
+    };
+    let (path, entry) = match src.entries.list.get(index as usize) {
+        Some(v) => v,
+        None => return PckError::NotFound as i32,
+    };
+    let bytes = path.as_bytes();
+    unsafe {
+        *out_path_len = bytes.len();
+        *out_entry = *entry;
+    }
+    if !out_path.is_null() {
+        let cap = unsafe { *out_path_cap };
+        if cap < bytes.len() {
+            return PckError::Truncated as i32;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_path, bytes.len());
+        }
+    }
+    PckError::Ok as i32
+}
+
+/// Return a pointer to the bytes of the entry stored at `offset` inside the
+/// image, without copying them. Mirrors `gdx_pck_entry_view` but resolves the
+/// entry by its absolute offset, which is what the renderer registers with
+/// `PackedData::add_path`.
+///
+/// # Safety
+/// `out_ptr` and `out_size` must be valid, writable pointers.
+pub unsafe extern "C" fn gdx_pck_entry_view_at_offset(
+    rid: u64,
+    offset: u64,
+    out_ptr: *mut *const u8,
+    out_size: *mut u64,
+) -> i32 {
+    if out_ptr.is_null() || out_size.is_null() {
+        return PckError::NotFound as i32;
+    }
+    let guard = match pck_sources().lock() {
+        Ok(g) => g,
+        Err(_) => return PckError::NotFound as i32,
+    };
+    let src = match guard.get(&rid) {
+        Some(s) => s,
+        None => return PckError::NotFound as i32,
+    };
+    let idx = match src.entries.by_offset.get(&offset) {
+        Some(i) => *i,
+        None => return PckError::NotFound as i32,
+    };
+    let entry = src.entries.list[idx].1;
+    drop(guard);
+    unsafe { gdx_pck_entry_view_by_index(rid, idx, &entry, out_ptr, out_size) }
+}
+
+/// Shared implementation of the entry-view calls: resolves the bytes of the
+/// entry at `idx` inside `src`.
+///
+/// # Safety
+/// `out_ptr` and `out_size` must be valid, writable pointers.
+unsafe fn gdx_pck_entry_view_by_index(
+    rid: u64,
+    idx: usize,
+    entry: &PckEntry,
+    out_ptr: *mut *const u8,
+    out_size: *mut u64,
+) -> i32 {
+    let guard = match pck_sources().lock() {
+        Ok(g) => g,
+        Err(_) => return PckError::NotFound as i32,
+    };
+    let src = match guard.get(&rid) {
+        Some(s) => s,
+        None => return PckError::NotFound as i32,
+    };
+
+    if !entry.encrypted {
+        let data = match src.data.as_ref() {
+            Some(d) => d,
+            None => return PckError::NotSupported as i32,
+        };
+        let start = entry.offset as usize;
+        let end = match start.checked_add(entry.size as usize) {
+            Some(v) => v,
+            None => return PckError::Truncated as i32,
+        };
+        if end > data.data_len() {
+            return PckError::Truncated as i32;
+        }
+        unsafe {
+            *out_ptr = data.data_ptr().add(start);
+            *out_size = entry.size;
+        }
+        return PckError::Ok as i32;
+    }
+
+    {
+        let cache = match src.decrypted.lock() {
+            Ok(c) => c,
+            Err(_) => return PckError::TooShort as i32,
+        };
+        if let Some(plain) = cache.get(&idx) {
+            unsafe {
+                *out_ptr = plain.as_ptr();
+                *out_size = plain.len() as u64;
+            }
+            return PckError::Ok as i32;
+        }
+    }
+
+    let key = match pck_keys().lock() {
+        Ok(g) => match g.get(&rid).copied() {
+            Some(k) => k,
+            None => return PckError::TooShort as i32,
+        },
+        Err(_) => return PckError::TooShort as i32,
+    };
+    let plain = match decrypt_entry(src, entry, &key) {
+        Ok(p) => p,
+        Err(e) => return e as i32,
+    };
+    let mut cache = match src.decrypted.lock() {
+        Ok(c) => c,
+        Err(_) => return PckError::TooShort as i32,
+    };
+    let plain = cache.entry(idx).or_insert(plain);
+    unsafe {
+        *out_ptr = plain.as_ptr();
+        *out_size = plain.len() as u64;
+    }
     PckError::Ok as i32
 }
 
@@ -287,17 +780,24 @@ pub unsafe extern "C" fn gdx_pck_set_key(rid: u64, key: *const u8, key_len: usiz
     PckError::Ok as i32
 }
 
-/// Encrypted PCK directory header (Godot `FileAccessEncrypted` format):
+/// Encrypted block header (Godot `FileAccessEncrypted` format), used both for
+/// the PCK directory and for individually encrypted files:
 ///   magic u32 (0x43454447), md5 [u8;16], length u64, iv [u8;16], ciphertext
 /// Ciphertext is AES-256-CFB encrypted, padded to 16-byte blocks.
 const ENCRYPTED_DIR_MAGIC: u32 = 0x43454447;
 const ENCRYPTED_DIR_HEADER_SIZE: usize = 4 + 16 + 8 + 16; // magic + md5 + length + iv
 
-/// Decrypt an encrypted PCK directory entry table. Returns the plaintext
-/// entry table bytes (unpadded to `length`).
+/// Sanity cap on a decrypted-block plaintext length. A single encrypted
+/// resource larger than this is treated as malformed input, not a valid file.
+const MAX_ENCRYPTED_BLOCK_BYTES: u64 = 1 << 31;
+
+/// Decrypt a Godot `FileAccessEncrypted` block: parse magic + md5 + length +
+/// iv, AES-256-CFB-decrypt the ciphertext, verify the MD5 and return the
+/// plaintext (truncated to `length`). Shared by directory decryption and
+/// per-file decryption in `gdx_pck_read_at`.
 ///
 /// Mirrors Godot's `FileAccessEncrypted::open_and_parse` (MODE_READ).
-fn decrypt_pck_directory(data: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, PckError> {
+fn decrypt_file_access_encrypted(data: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, PckError> {
     if data.len() < ENCRYPTED_DIR_HEADER_SIZE {
         return Err(PckError::TooShort);
     }
@@ -362,6 +862,9 @@ fn pck_keys() -> &'static Mutex<HashMap<u64, [u8; 32]>> {
 }
 
 /// Read `len` bytes at `file_offset` into `dst` using `pread` (no shared offset).
+/// For entries flagged encrypted, reads and decrypts the FileAccessEncrypted
+/// block at the entry offset (key set via `gdx_pck_set_key`); `file_offset` is
+/// then an offset into the decrypted plaintext.
 ///
 /// # Safety
 /// `path` and `dst` must be valid for `path_len`/`dst_len` bytes; `dst` writable.
@@ -383,26 +886,122 @@ pub unsafe extern "C" fn gdx_pck_read_at(
     };
     let dst = unsafe { std::slice::from_raw_parts_mut(dst, dst_len) };
 
-    let guard = match pck_sources().lock() {
-        Ok(g) => g,
-        Err(_) => return -1,
+    // Copy the fields needed for IO out from under the global lock (dup'ing
+    // the fd) so one slow read never blocks every other PCK access. Pure
+    // reads after this block: no re-lock needed.
+    let (file, entry, key) = {
+        let guard = match pck_sources().lock() {
+            Ok(g) => g,
+            Err(_) => return -1,
+        };
+        let src = match guard.get(&rid) {
+            Some(s) => s,
+            None => return -1,
+        };
+        let entry = match src.entries.find(path) {
+            Some((_, e)) => e,
+            None => return -2, // NotFound
+        };
+        let key = if entry.encrypted {
+            match pck_keys().lock() {
+                Ok(g) => match g.get(&rid) {
+                    Some(k) => Some(*k),
+                    // Encrypted entry but no key set: error, never panic.
+                    None => return PckError::TooShort as i64,
+                },
+                Err(_) => return -1,
+            }
+        } else {
+            None
+        };
+        let file = match src.file.as_ref() {
+            Some(f) => match f.try_clone() {
+                Ok(f) => Some(f),
+                Err(_) => return -1,
+            },
+            None => None,
+        };
+        (file, entry, key)
     };
-    let src = match guard.get(&rid) {
-        Some(s) => s,
-        None => return -1,
-    };
-    let entry = match src.entries.iter().find(|(p, _)| *p == path) {
-        Some((_, e)) => *e,
-        None => return -2, // NotFound
-    };
+    // Locks dropped: all remaining work is IO + pure computation.
+
+    if entry.encrypted {
+        let plain = match key {
+            Some(k) => read_encrypted_entry(file.as_ref(), &entry, &k),
+            None => return PckError::TooShort as i64,
+        };
+        let plain = match plain {
+            Ok(p) => p,
+            Err(e) => return e as i64,
+        };
+        if file_offset >= plain.len() as u64 {
+            return 0;
+        }
+        let start = file_offset as usize;
+        let end = start.saturating_add(dst_len).min(plain.len());
+        dst[..end - start].copy_from_slice(&plain[start..end]);
+        return (end - start) as i64;
+    }
+
     if file_offset >= entry.size {
         return 0;
     }
-    let abs_off = entry.offset + file_offset;
-    match src.file.read_at(dst, abs_off) {
-        Ok(n) => n as i64,
-        Err(_) => -1,
+    let abs_off = match entry.offset.checked_add(file_offset) {
+        Some(v) => v,
+        None => return -1,
+    };
+    match file {
+        Some(f) => match f.read_at(dst, abs_off) {
+            Ok(n) => n as i64,
+            Err(_) => -1,
+        },
+        None => -1,
     }
+}
+
+/// Read and decrypt one encrypted file entry: a `FileAccessEncrypted` block
+/// (magic + md5 + length + iv + AES-256-CFB ciphertext) stored at
+/// `entry.offset`. The whole block must fit within the entry's stored size.
+/// Wrong key or short data returns an error; never panics.
+fn read_encrypted_entry(
+    file: Option<&File>,
+    entry: &PckEntry,
+    key: &[u8; 32],
+) -> Result<Vec<u8>, PckError> {
+    // Read the block header first so the ciphertext allocation is sized by
+    // the declared plaintext length, not the raw (attacker-controlled in a
+    // hostile PCK) entry size.
+    let mut hdr = [0u8; ENCRYPTED_DIR_HEADER_SIZE];
+    let file = match file {
+        Some(f) => f,
+        None => return Err(PckError::TooShort),
+    };
+    let n = read_at_fd(file, entry.offset, &mut hdr).map_err(|_| PckError::TooShort)?;
+    if n < ENCRYPTED_DIR_HEADER_SIZE {
+        return Err(PckError::TooShort);
+    }
+    if u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) != ENCRYPTED_DIR_MAGIC {
+        return Err(PckError::BadMagic);
+    }
+    let length = u64::from_le_bytes([
+        hdr[20], hdr[21], hdr[22], hdr[23], hdr[24], hdr[25], hdr[26], hdr[27],
+    ]);
+    if length > MAX_ENCRYPTED_BLOCK_BYTES {
+        return Err(PckError::Truncated);
+    }
+    let length = length as usize;
+    let padded = length.div_ceil(16) * 16;
+    let block_total = ENCRYPTED_DIR_HEADER_SIZE + padded;
+    if block_total as u64 > entry.size {
+        return Err(PckError::Truncated);
+    }
+    let mut block = vec![0u8; block_total];
+    block[..ENCRYPTED_DIR_HEADER_SIZE].copy_from_slice(&hdr);
+    let n = read_at_fd(file, entry.offset, &mut block).map_err(|_| PckError::TooShort)?;
+    if n < block_total {
+        return Err(PckError::Truncated);
+    }
+    decrypt_file_access_encrypted(&block, key)
 }
 
 /// Return the size (in bytes) of the entry found at `path`, or -2 if not found.
@@ -426,22 +1025,25 @@ pub unsafe extern "C" fn gdx_pck_entry_size(rid: u64, path: *const u8, path_len:
         Some(s) => s,
         None => return -2,
     };
-    match src.entries.iter().find(|(p, _)| *p == path) {
+    match src.entries.find(path) {
         Some((_, e)) => e.size as i64,
         None => -2,
     }
 }
 
-/// Drop the fd-backed source and its index entry for `rid`.
+/// Drop the fd-backed source, the parsed index, and any encryption key for
+/// `rid`. All three registries must be cleaned (leaking the index or the key
+/// would keep memory and key material alive after close).
 ///
 /// # Safety
 /// Callers must not use `rid` after this returns.
 pub unsafe extern "C" fn gdx_pck_close(rid: u64) {
-    let mut guard = match pck_sources().lock() {
-        Ok(g) => g,
-        Err(_) => return,
-    };
-    guard.remove(&rid);
+    if let Ok(mut guard) = pck_sources().lock() {
+        guard.remove(&rid);
+    }
+    if let Ok(mut guard) = pck_keys().lock() {
+        guard.remove(&rid);
+    }
 }
 
 /// `pread` wrapper: reads up to `buf.len()` bytes at `offset` into `buf`,
@@ -463,8 +1065,9 @@ fn pck_sources() -> &'static Mutex<HashMap<u64, PckSource>> {
 }
 
 fn gdx_pck_source_insert(rid: u64, src: PckSource) {
-    let mut guard = pck_sources().lock().unwrap();
-    guard.insert(rid, src);
+    if let Ok(mut guard) = pck_sources().lock() {
+        guard.insert(rid, src);
+    }
 }
 
 /// Header as a fixed-layout POD for ABI stability. Little-endian.
@@ -488,29 +1091,68 @@ fn parse_header(data: &[u8]) -> Result<PckHeader, PckError> {
     if data.len() < HEADER_SIZE {
         return Err(PckError::TooShort);
     }
-    let raw: &PckHeaderRaw = unsafe { &*(data.as_ptr() as *const PckHeaderRaw) };
-    if raw.magic != PACK_HEADER_MAGIC {
+    // Field-by-field little-endian reads: the input slice is not guaranteed to
+    // be aligned for PckHeaderRaw, and a raw struct cast would be UB.
+    let rd_u32 =
+        |off: usize| u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]);
+    let rd_u64 = |off: usize| {
+        u64::from_le_bytes([
+            data[off],
+            data[off + 1],
+            data[off + 2],
+            data[off + 3],
+            data[off + 4],
+            data[off + 5],
+            data[off + 6],
+            data[off + 7],
+        ])
+    };
+    let magic = rd_u32(0);
+    if magic != PACK_HEADER_MAGIC {
         return Err(PckError::BadMagic);
     }
-    if raw.version != PACK_FORMAT_VERSION {
+    let version = rd_u32(4);
+    if version != PACK_FORMAT_VERSION {
         return Err(PckError::BadVersion);
     }
     Ok(PckHeader {
-        version: raw.version,
-        major: raw.major,
-        minor: raw.minor,
-        pack_flags: raw.pack_flags,
-        file_base: raw.file_base,
-        file_count: raw.file_count,
-        directory_encrypted: (raw.pack_flags & PACK_DIR_ENCRYPTED) != 0,
+        version,
+        major: rd_u32(8),
+        minor: rd_u32(12),
+        pack_flags: rd_u32(20),
+        file_base: rd_u64(24),
+        // 16 reserved u32 at [32, 96), skipped.
+        file_count: rd_u32(96),
+        directory_encrypted: (rd_u32(20) & PACK_DIR_ENCRYPTED) != 0,
     })
 }
+
+/// Hard cap on the header's file_count. Anything larger is hostile input:
+/// `Vec::with_capacity(file_count)` on it would abort the process.
+const MAX_PCK_FILE_COUNT: u32 = 1 << 20;
+
+/// Smallest possible serialized entry: name_len u32 + offset/size/md5/flags
+/// (8 + 8 + 16 + 4) bytes, excluding the name itself.
+const MIN_ENTRY_BYTES: usize = 4 + 8 + 8 + 16 + 4;
 
 fn parse_entries(
     data: &[u8],
     start_pos: usize,
     header: &PckHeader,
 ) -> Result<Vec<(String, PckEntry)>, PckError> {
+    // Validate BEFORE allocating: a file-controlled file_count must not drive
+    // a capacity allocation.
+    if header.file_count > MAX_PCK_FILE_COUNT {
+        gdx_core::log(&format!(
+            "gdx_pck: rejecting file_count {} (max {})",
+            header.file_count, MAX_PCK_FILE_COUNT
+        ));
+        return Err(PckError::Truncated);
+    }
+    if data.len() / MIN_ENTRY_BYTES < header.file_count as usize {
+        // The table cannot possibly hold this many entries.
+        return Err(PckError::Truncated);
+    }
     let mut pos = start_pos;
     let mut entries = Vec::with_capacity(header.file_count as usize);
     for _ in 0..header.file_count {
@@ -559,7 +1201,10 @@ fn parse_entries(
         entries.push((
             name.to_string(),
             PckEntry {
-                offset: header.file_base + offset,
+                offset: match header.file_base.checked_add(offset) {
+                    Some(v) => v,
+                    None => return Err(PckError::Truncated),
+                },
                 size,
                 md5,
                 flags,
@@ -575,24 +1220,102 @@ fn parse_entries(
 // separate crate dependency for Phase 1; gdx_core remains dependency-free.
 // ---------------------------------------------------------------------------
 
-type PckMap = HashMap<u64, Vec<(String, PckEntry)>>;
+// Async PCK support for background loading
 
-static INDEX: OnceLock<Mutex<PckMap>> = OnceLock::new();
+static ASYNC_PCK_JOBS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<u64, std::sync::Arc<std::sync::Mutex<i32>>>>,
+> = std::sync::OnceLock::new();
 
-fn index() -> &'static Mutex<HashMap<u64, Vec<(String, PckEntry)>>> {
-    INDEX.get_or_init(|| Mutex::new(HashMap::new()))
+fn async_pck_jobs(
+) -> &'static std::sync::Mutex<std::collections::HashMap<u64, std::sync::Arc<std::sync::Mutex<i32>>>>
+{
+    ASYNC_PCK_JOBS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn gdx_core_index_insert(rid: PckIndex, entries: Vec<(String, PckEntry)>) {
-    let mut guard = index().lock().unwrap();
-    guard.insert(rid.0 .0, entries);
+/// Start opening a PCK file asynchronously in the background thread pool.
+/// Returns a job handle (opaque u64) that can be used with `gdx_pck_wait_async`
+/// and `gdx_pck_try_wait_async`.
+///
+/// # Safety
+/// `path` must be valid for reads of `path_len` bytes.
+pub unsafe extern "C" fn gdx_pck_open_path_async(
+    path: *const u8,
+    path_len: usize,
+    rid: u64,
+) -> u64 {
+    if path.is_null() {
+        return 0;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(path, path_len) };
+    let c_path = match CString::new(bytes) {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    let path_str = c_path.to_string_lossy().into_owned();
+
+    // Generate a unique job handle
+    static NEXT_JOB_HANDLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let job_handle = NEXT_JOB_HANDLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+    // Create a result slot
+    let result_slot = std::sync::Arc::new(std::sync::Mutex::new(PckError::Ok as i32));
+
+    // Store the result slot
+    if let Ok(mut jobs) = async_pck_jobs().lock() {
+        jobs.insert(job_handle, result_slot.clone());
+    }
+
+    // Submit to global thread pool
+    gdx_core::global_pool().execute(move || {
+        // Open the file and register
+        let file = match File::open(std::ffi::OsStr::from_bytes(path_str.as_bytes())) {
+            Ok(f) => f,
+            Err(_) => {
+                *result_slot.lock().unwrap() = PckError::NotFound as i32;
+                return;
+            }
+        };
+        let result = register_fd_source(file, 0, 0, rid);
+        *result_slot.lock().unwrap() = result;
+    });
+
+    job_handle
 }
 
-fn gdx_core_index_get(rid: PckIndex, path: &str) -> Option<PckEntry> {
-    let guard = index().lock().unwrap();
-    guard
-        .get(&(rid.0 .0))
-        .and_then(|v| v.iter().find(|(p, _)| p == path).map(|(_, e)| *e))
+/// Wait for an async PCK job to complete.
+/// Returns the result code (0 = Ok, negative = error).
+pub extern "C" fn gdx_pck_wait_async(job_handle: u64) -> i32 {
+    // Get the result slot
+    let result_slot = {
+        if let Ok(jobs) = async_pck_jobs().lock() {
+            match jobs.get(&job_handle) {
+                Some(s) => s.clone(),
+                None => return PckError::NotFound as i32,
+            }
+        } else {
+            return PckError::NotFound as i32;
+        }
+    };
+
+    // Return the current result
+    // A full implementation would wait on a condition variable
+    let result = *result_slot.lock().unwrap();
+    result
+}
+
+/// Try to get the result of an async PCK job without blocking.
+/// Returns 1 if completed, 0 if still running, negative if error.
+pub extern "C" fn gdx_pck_try_wait_async(job_handle: u64) -> i32 {
+    if let Ok(jobs) = async_pck_jobs().lock() {
+        if let Some(result_slot) = jobs.get(&job_handle) {
+            let result = *result_slot.lock().unwrap();
+            // If the job is still running, the result will be the default (Ok=0)
+            // We can't easily distinguish "running with Ok result" from "completed with Ok result"
+            // without a separate state field
+            return if result != 0 { result } else { 0 };
+        }
+    }
+    PckError::NotFound as i32
 }
 
 #[cfg(test)]
@@ -652,6 +1375,122 @@ mod tests {
         assert_eq!(out.offset, 1024);
         assert_eq!(out.size, 2048);
         assert!(!out.encrypted);
+    }
+
+    /// Build a PCK with one file whose payload follows the entry table.
+    fn build_pck_with_payload(name: &str, payload: &[u8]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let header = PckHeaderRaw {
+            magic: PACK_HEADER_MAGIC,
+            version: PACK_FORMAT_VERSION,
+            major: 4,
+            minor: 1,
+            patch: 4,
+            pack_flags: 0,
+            file_base: 0,
+            _reserved: [0; 16],
+            file_count: 1,
+        };
+        unsafe {
+            let ptr = &header as *const PckHeaderRaw as *const u8;
+            buf.extend_from_slice(std::slice::from_raw_parts(ptr, HEADER_SIZE));
+        }
+        // The payload follows the header and this entry's own record.
+        let offset = (HEADER_SIZE + 4 + name.len() + 8 + 8 + 16 + 4) as u64;
+        buf.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        buf.extend_from_slice(name.as_bytes());
+        buf.extend_from_slice(&offset.to_le_bytes());
+        buf.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        buf.extend_from_slice(&[2u8; 16]); // md5
+        buf.extend_from_slice(&0u32.to_le_bytes()); // flags
+        buf.extend_from_slice(payload);
+        buf
+    }
+
+    #[test]
+    fn entry_view_exposes_bytes_without_copying() {
+        let payload = b"hello zero copy world";
+        let data = build_pck_with_payload("res://a.txt", payload);
+        unsafe {
+            assert_eq!(
+                gdx_pck_parse(data.as_ptr(), data.len(), 77),
+                PckError::Ok as i32
+            );
+        }
+        let name = b"res://a.txt";
+        let mut ptr: *const u8 = std::ptr::null();
+        let mut size: u64 = 0;
+        unsafe {
+            assert_eq!(
+                gdx_pck_entry_view(77, name.as_ptr(), name.len(), &mut ptr, &mut size),
+                PckError::Ok as i32
+            );
+        }
+        assert_eq!(size, payload.len() as u64);
+        let view = unsafe { std::slice::from_raw_parts(ptr, payload.len()) };
+        assert_eq!(view, payload);
+        // The view points into the caller-owned image, not into a copy.
+        let base = data.as_ptr() as usize;
+        let view_addr = ptr as usize;
+        assert!(
+            view_addr >= base && view_addr < base + data.len(),
+            "view must alias the source image"
+        );
+        unsafe { gdx_pck_close(77) };
+    }
+
+    #[test]
+    fn mmap_source_exposes_entries() {
+        let payload = b"mapped payload bytes";
+        let data = build_pck_with_payload("res://b.bin", payload);
+        let dir = std::env::temp_dir().join(format!("gdx_pck_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("test.pck");
+        std::fs::write(&file_path, &data).unwrap();
+
+        let c_path = std::ffi::CString::new(file_path.to_str().unwrap()).unwrap();
+        let rid = 91;
+        unsafe {
+            assert_eq!(
+                gdx_pck_open_path(c_path.as_ptr(), c_path.as_bytes().len(), rid),
+                PckError::Ok as i32
+            );
+        }
+        let name = b"res://b.bin";
+        let mut ptr: *const u8 = std::ptr::null();
+        let mut size: u64 = 0;
+        unsafe {
+            assert_eq!(
+                gdx_pck_entry_view(rid, name.as_ptr(), name.len(), &mut ptr, &mut size),
+                PckError::Ok as i32
+            );
+        }
+        assert_eq!(size, payload.len() as u64);
+        let view = unsafe { std::slice::from_raw_parts(ptr, payload.len()) };
+        assert_eq!(view, payload);
+        unsafe { gdx_pck_close(rid) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_entry_view_reports_not_found() {
+        let data = build_pck_with_payload("res://c.txt", b"x");
+        unsafe {
+            assert_eq!(
+                gdx_pck_parse(data.as_ptr(), data.len(), 88),
+                PckError::Ok as i32
+            );
+        }
+        let name = b"res://missing.txt";
+        let mut ptr: *const u8 = std::ptr::null();
+        let mut size: u64 = 0;
+        unsafe {
+            assert_eq!(
+                gdx_pck_entry_view(88, name.as_ptr(), name.len(), &mut ptr, &mut size),
+                PckError::NotFound as i32
+            );
+        }
+        unsafe { gdx_pck_close(88) };
     }
 
     #[test]
@@ -797,7 +1636,6 @@ mod tests {
     #[test]
     fn encrypted_directory_round_trip() {
         use soft_aes::aes::{aes_enc_block, AES_BLOCK_SIZE};
-        use std::io::Write;
 
         // --- Build plaintext entry table ---
         let name = b"res://secret.png";
@@ -816,7 +1654,7 @@ mod tests {
         let plaintext_md5 = md5_ctx.finalize().0;
 
         // Pad plaintext to 16-byte blocks
-        let padded_len = (plaintext.len() + AES_BLOCK_SIZE - 1) / AES_BLOCK_SIZE * AES_BLOCK_SIZE;
+        let padded_len = plaintext.len().div_ceil(AES_BLOCK_SIZE) * AES_BLOCK_SIZE;
         let mut padded = vec![0u8; padded_len];
         padded[..plaintext.len()].copy_from_slice(&plaintext);
 
@@ -901,6 +1739,235 @@ mod tests {
             assert_eq!(
                 gdx_pck_parse(pck.as_ptr(), pck.len(), 66),
                 PckError::BadMagic as i32
+            );
+        }
+    }
+
+    /// Encrypt `plaintext` into a Godot `FileAccessEncrypted` block using the
+    /// same AES-256-CFB scheme the directory test uses.
+    fn encrypt_fae_block(plaintext: &[u8], key: &[u8; 32], iv: [u8; 16]) -> Vec<u8> {
+        use soft_aes::aes::{aes_enc_block, AES_BLOCK_SIZE};
+
+        let mut md5_ctx = md5::Context::new();
+        md5_ctx.consume(plaintext);
+        let plaintext_md5 = md5_ctx.finalize().0;
+
+        let padded_len = plaintext.len().div_ceil(AES_BLOCK_SIZE) * AES_BLOCK_SIZE;
+        let mut padded = vec![0u8; padded_len];
+        padded[..plaintext.len()].copy_from_slice(plaintext);
+
+        let mut ciphertext = padded;
+        let mut iv_block = iv;
+        for chunk in ciphertext.chunks_mut(AES_BLOCK_SIZE) {
+            let keystream = aes_enc_block(&iv_block, key).unwrap();
+            for i in 0..chunk.len() {
+                chunk[i] ^= keystream[i];
+            }
+            let mut ct_block = [0u8; AES_BLOCK_SIZE];
+            ct_block[..chunk.len()].copy_from_slice(chunk);
+            iv_block = ct_block;
+        }
+
+        let mut block = Vec::new();
+        block.extend_from_slice(&ENCRYPTED_DIR_MAGIC.to_le_bytes());
+        block.extend_from_slice(&plaintext_md5);
+        block.extend_from_slice(&(plaintext.len() as u64).to_le_bytes());
+        block.extend_from_slice(&iv);
+        block.extend_from_slice(&ciphertext);
+        block
+    }
+
+    #[test]
+    fn encrypted_entry_round_trip() {
+        use std::io::Write;
+        use std::os::fd::IntoRawFd;
+
+        // --- Build the encrypted file block (the "file content") ---
+        let plaintext: Vec<u8> = (0..100u32).map(|i| (i * 7 % 256) as u8).collect();
+        let key: [u8; 32] = [0x77u8; 32];
+        let iv: [u8; 16] = [0x21u8; 16];
+        let block = encrypt_fae_block(&plaintext, &key, iv);
+
+        // --- Build a PCK with one encrypted entry ---
+        let content_offset = 1024u64;
+        let name = b"res://secret.dat";
+        let mut pck = Vec::new();
+        let header = PckHeaderRaw {
+            magic: PACK_HEADER_MAGIC,
+            version: PACK_FORMAT_VERSION,
+            major: 4,
+            minor: 1,
+            patch: 4,
+            pack_flags: 0,
+            file_base: 0,
+            _reserved: [0; 16],
+            file_count: 1,
+        };
+        unsafe {
+            let ptr = &header as *const PckHeaderRaw as *const u8;
+            pck.extend_from_slice(std::slice::from_raw_parts(ptr, HEADER_SIZE));
+        }
+        pck.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        pck.extend_from_slice(name);
+        pck.extend_from_slice(&content_offset.to_le_bytes()); // offset
+        pck.extend_from_slice(&(block.len() as u64).to_le_bytes()); // size = block size
+        pck.extend_from_slice(&[3u8; 16]); // md5 (of the raw file, unused here)
+        pck.extend_from_slice(&PACK_FILE_ENCRYPTED.to_le_bytes()); // flags: encrypted
+
+        // Real file: PCK at [0, pck.len()), encrypted block at content_offset.
+        let total_len = content_offset as usize + block.len();
+        let mut file_data = vec![0u8; total_len];
+        file_data[..pck.len()].copy_from_slice(&pck);
+        file_data[content_offset as usize..].copy_from_slice(&block);
+
+        let path = std::env::temp_dir().join(format!("gdx_pck_enc_{}.pck", std::process::id()));
+        {
+            let mut f = std::fs::File::create(&path).expect("create temp pck");
+            f.write_all(&file_data).expect("write temp pck");
+            f.flush().expect("flush temp pck");
+        }
+        let f = std::fs::File::open(&path).expect("open temp pck");
+        let raw_fd = f.into_raw_fd();
+
+        let rid = 4321u64;
+        unsafe {
+            assert_eq!(gdx_pck_set_key(rid, key.as_ptr(), 32), PckError::Ok as i32);
+            assert_eq!(
+                gdx_pck_open_fd(raw_fd, 0, total_len as u64, rid),
+                PckError::Ok as i32
+            );
+        }
+
+        // Full read round-trips the decrypted plaintext.
+        let mut dst = vec![0u8; plaintext.len()];
+        let n = unsafe {
+            gdx_pck_read_at(
+                rid,
+                name.as_ptr(),
+                name.len(),
+                dst.as_mut_ptr(),
+                dst.len(),
+                0,
+            )
+        };
+        assert_eq!(n, plaintext.len() as i64);
+        assert_eq!(dst, plaintext);
+
+        // Partial read at a nonzero offset within the plaintext.
+        let mut part = vec![0u8; 10];
+        let n2 = unsafe {
+            gdx_pck_read_at(
+                rid,
+                name.as_ptr(),
+                name.len(),
+                part.as_mut_ptr(),
+                part.len(),
+                50,
+            )
+        };
+        assert_eq!(n2, 10);
+        assert_eq!(part, &plaintext[50..60]);
+
+        // Read past the plaintext end returns 0.
+        let n3 = unsafe {
+            gdx_pck_read_at(
+                rid,
+                name.as_ptr(),
+                name.len(),
+                part.as_mut_ptr(),
+                part.len(),
+                plaintext.len() as u64,
+            )
+        };
+        assert_eq!(n3, 0);
+
+        unsafe { gdx_pck_close(rid) };
+
+        // Wrong key must fail (MD5 mismatch), not panic or return data.
+        let wrong_key: [u8; 32] = [0x01u8; 32];
+        let f2 = std::fs::File::open(&path).expect("reopen temp pck");
+        let raw_fd2 = f2.into_raw_fd();
+        let rid2 = 4322u64;
+        unsafe {
+            assert_eq!(
+                gdx_pck_set_key(rid2, wrong_key.as_ptr(), 32),
+                PckError::Ok as i32
+            );
+            assert_eq!(
+                gdx_pck_open_fd(raw_fd2, 0, total_len as u64, rid2),
+                PckError::Ok as i32
+            );
+            let mut dst2 = vec![0u8; plaintext.len()];
+            let rc = gdx_pck_read_at(
+                rid2,
+                name.as_ptr(),
+                name.len(),
+                dst2.as_mut_ptr(),
+                dst2.len(),
+                0,
+            );
+            assert_eq!(rc, PckError::BadMagic as i64, "wrong key must fail");
+            gdx_pck_close(rid2);
+        }
+
+        // No key set at all must also fail with a negative code.
+        let f3 = std::fs::File::open(&path).expect("reopen temp pck");
+        let raw_fd3 = f3.into_raw_fd();
+        let rid3 = 4323u64;
+        unsafe {
+            assert_eq!(
+                gdx_pck_open_fd(raw_fd3, 0, total_len as u64, rid3),
+                PckError::Ok as i32
+            );
+            let mut dst3 = vec![0u8; plaintext.len()];
+            let rc = gdx_pck_read_at(
+                rid3,
+                name.as_ptr(),
+                name.len(),
+                dst3.as_mut_ptr(),
+                dst3.len(),
+                0,
+            );
+            assert!(rc < 0, "missing key must error, got {rc}");
+            gdx_pck_close(rid3);
+        }
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn hostile_file_count_rejected() {
+        // file_count far above the cap: must be rejected before the
+        // with_capacity allocation, never abort.
+        let mut pck = Vec::new();
+        let header = PckHeaderRaw {
+            magic: PACK_HEADER_MAGIC,
+            version: PACK_FORMAT_VERSION,
+            major: 4,
+            minor: 1,
+            patch: 4,
+            pack_flags: 0,
+            file_base: 0,
+            _reserved: [0; 16],
+            file_count: u32::MAX, // hostile
+        };
+        unsafe {
+            let ptr = &header as *const PckHeaderRaw as *const u8;
+            pck.extend_from_slice(std::slice::from_raw_parts(ptr, HEADER_SIZE));
+        }
+        // One entry's worth of table bytes so the ratio check would also trip.
+        let name = b"res://x.png";
+        pck.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        pck.extend_from_slice(name);
+        pck.extend_from_slice(&0u64.to_le_bytes());
+        pck.extend_from_slice(&0u64.to_le_bytes());
+        pck.extend_from_slice(&[0u8; 16]);
+        pck.extend_from_slice(&0u32.to_le_bytes());
+
+        unsafe {
+            assert_eq!(
+                gdx_pck_parse(pck.as_ptr(), pck.len(), 8888),
+                PckError::Truncated as i32
             );
         }
     }

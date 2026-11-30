@@ -3,7 +3,7 @@
 #include "core/error/error_macros.h"
 #include "core/io/file_access.h"
 #include "core/io/file_access_pack.h"
-#include "core/io/file_access.h"
+#include "core/os/os.h"
 #include "core/string/print_string.h"
 #include <cstring>
 
@@ -12,13 +12,21 @@
 // Godot's global script/PCK encryption key (set by the exporter, zero by default).
 extern uint8_t script_encryption_key[32];
 
-static const uint32_t GDX_EXPECTED_ABI = 1;
+static const uint32_t GDX_EXPECTED_ABI = 2;
+
+// Route all Rust-side diagnostics (including panic reports) into Godot's log.
+static void gdx_rust_log_cb(const char *p_msg) {
+	if (p_msg != nullptr) {
+		print_line(String::utf8(p_msg));
+	}
+}
 
 // ---------------------------------------------------------------------------
-// FileAccess wrapper around an in-memory buffer (entry data extracted from PCK).
+// FileAccess wrapper reading directly from a Rust-managed buffer (zero-copy).
 // ---------------------------------------------------------------------------
-class FileAccessPackRustMem : public FileAccess {
-	Vector<uint8_t> data;
+class FileAccessPackRust : public FileAccess {
+	const uint8_t *data = nullptr;
+	uint64_t size = 0;
 	// FileAccess::get_8()/get_buffer() are const in 4.1; reading mutates the
 	// cursor, so these must be mutable.
 	mutable uint64_t pos = 0;
@@ -43,19 +51,19 @@ public:
 
 	void seek(uint64_t p_position) override {
 		pos = p_position;
-		eof = (pos > data.size());
+		eof = (pos > size);
 	}
 	void seek_end(int64_t p_position) override {
-		pos = data.size() + p_position;
+		pos = size + p_position;
 		if (pos < 0) pos = 0;
-		eof = (pos > data.size());
+		eof = (pos > size);
 	}
 	uint64_t get_position() const override { return pos; }
-	uint64_t get_length() const override { return data.size(); }
+	uint64_t get_length() const override { return size; }
 	bool eof_reached() const override { return eof; }
 
 	uint8_t get_8() const override {
-		if (pos >= data.size()) {
+		if (pos >= size) {
 			eof = true;
 			return 0;
 		}
@@ -80,7 +88,7 @@ public:
 
 	real_t get_real() const override {
 		// Read as float32 (4 bytes)
-		if (pos + 4 > data.size()) {
+		if (pos + 4 > size) {
 			eof = true;
 			return 0.0;
 		}
@@ -91,12 +99,12 @@ public:
 
 	uint64_t get_buffer(uint8_t *p_dst, uint64_t p_length) const override {
 		uint64_t to_read = p_length;
-		if (pos + to_read > data.size()) {
+		if (pos + to_read > size) {
 			eof = true;
-			to_read = data.size() - pos;
+			to_read = size - pos;
 		}
 		if (to_read > 0) {
-			memcpy(p_dst, data.ptr() + pos, to_read);
+			memcpy(p_dst, data + pos, to_read);
 		}
 		pos += to_read;
 		return to_read;
@@ -121,8 +129,8 @@ private:
 	String path;
 
 	friend class PackSourceRust;
-	FileAccessPackRustMem(Vector<uint8_t> p_data, String p_path)
-		: data(std::move(p_data)), path(std::move(p_path)) {}
+	FileAccessPackRust(const uint8_t *p_data, uint64_t p_size, String p_path)
+		: data(p_data), size(p_size), path(std::move(p_path)) {}
 };
 
 // ---------------------------------------------------------------------------
@@ -131,8 +139,9 @@ private:
 class PackSourceRust : public PackSource {
 	struct PckInfo {
 		uint64_t rid;
-		Vector<uint8_t> data; // full PCK file data (owned)
+		Vector<uint8_t> data; // full PCK file data (owned) - only for fallback path
 		bool key_set = false;
+		bool mapped = false;
 	};
 	HashMap<String, PckInfo> pcks;
 	static uint64_t next_rid;
@@ -143,6 +152,34 @@ public:
 			ERR_FAIL_V_MSG(false, "gdx_rust: PCK offset loading not supported.");
 		}
 
+		// Try mmap-backed path first (zero-copy, no full file read).
+		uint64_t rid = next_rid++;
+		bool have_key = false;
+		for (int i = 0; i < 32; ++i) {
+			if (script_encryption_key[i] != 0) {
+				have_key = true;
+				break;
+			}
+		}
+		if (have_key) {
+			gdx_pck_set_key(rid, script_encryption_key, 32);
+		}
+
+		CharString cs = p_path.utf8();
+		int rc = gdx_pck_open_path((const uint8_t *)cs.get_data(), (uintptr_t)cs.size(), rid);
+		if (rc == 0) {
+			// Mapped successfully. Enumerate entries and register them.
+			PckInfo info;
+			info.rid = rid;
+			info.key_set = have_key;
+			info.mapped = true;
+			enumerate_and_register(p_path, info, p_replace_files);
+			pcks[p_path] = std::move(info);
+			print_line("gdx_rust: PCK loaded (mmap): " + p_path);
+			return true;
+		}
+
+		// Fallback: read through Godot's FileAccess (for APK assets etc.).
 		Ref<FileAccess> f = FileAccess::open(p_path, FileAccess::READ);
 		if (f.is_null()) {
 			return false;
@@ -157,22 +194,11 @@ public:
 			return false;
 		}
 
-		uint64_t rid = next_rid++;
-
-		// Set the script encryption key before parsing so encrypted
-		// directories/entries can be decrypted (AES-256 in Rust).
-		bool have_key = false;
-		for (int i = 0; i < 32; ++i) {
-			if (script_encryption_key[i] != 0) {
-				have_key = true;
-				break;
-			}
-		}
 		if (have_key) {
 			gdx_pck_set_key(rid, script_encryption_key, 32);
 		}
 
-		int rc = gdx_pck_parse(data.ptr(), len, rid);
+		rc = gdx_pck_parse(data.ptr(), len, rid);
 		if (rc != 0) {
 			if (have_key) {
 				print_line("gdx_rust: failed to parse PCK (key was set): " + p_path);
@@ -186,8 +212,10 @@ public:
 		info.rid = rid;
 		info.data = std::move(data);
 		info.key_set = have_key;
+		info.mapped = false;
+		enumerate_and_register(p_path, info, p_replace_files);
 		pcks[p_path] = std::move(info);
-		print_line("gdx_rust: PCK loaded: " + p_path);
+		print_line("gdx_rust: PCK loaded (fallback): " + p_path);
 		return true;
 	}
 
@@ -199,72 +227,58 @@ public:
 		}
 
 		PckInfo &info = E->value;
+		const uint8_t *ptr = nullptr;
+		uint64_t size = 0;
 
-		// Verify the path exists via Rust lookup.
-		PckEntry entry;
-		int rc = gdx_pck_lookup(info.rid, (const uint8_t *)p_path.utf8().get_data(), (uintptr_t)p_path.length(), &entry);
-		if (rc != 0) {
+		// Use offset-based lookup (p_file->offset is the absolute image offset
+		// we registered with PackedData::add_path).
+		int rc = gdx_pck_entry_view_at_offset(
+			info.rid,
+			p_file->offset,
+			(const uint8_t **)&ptr,
+			&size);
+		if (rc != 0 || ptr == nullptr) {
 			return Ref<FileAccess>();
 		}
 
-		// Copy entry data from the PCK memory buffer.
-		uint64_t off = p_file->offset;
-		uint64_t sz = p_file->size;
-		if (off + sz > info.data.size()) {
-			return Ref<FileAccess>();
+		// For encrypted entries, the Rust side returns the decrypted plaintext
+		// and its true size (without encryption header/padding).
+		return memnew(FileAccessPackRust(ptr, size, p_path));
+	}
+
+private:
+	void enumerate_and_register(const String &p_pack_path, const PckInfo &info, bool p_replace_files) {
+		int64_t count = gdx_pck_entry_count(info.rid);
+		if (count <= 0) {
+			return;
 		}
 
-		Vector<uint8_t> entry_data;
-		entry_data.resize(sz);
-		memcpy(entry_data.ptrw(), info.data.ptr() + off, sz);
+		// Two-pass: first get path length, then allocate and fetch.
+		for (int64_t i = 0; i < count; ++i) {
+			PckEntry entry;
+			size_t path_len = 0;
+			size_t path_cap = 0;
+			int rc = gdx_pck_entry_info(info.rid, i, nullptr, &path_cap, &path_len, &entry);
+			if (rc != 0) {
+				continue;
+			}
+			// Allocate buffer for the path.
+			Vector<uint8_t> path_buf;
+			path_buf.resize(path_len + 1); // +1 for NUL (not written by Rust, but safe)
+			rc = gdx_pck_entry_info(info.rid, i, path_buf.ptrw(), &path_cap, &path_len, &entry);
+			if (rc != 0) {
+				continue;
+			}
+			String path;
+			path.parse_utf8((const char *)path_buf.ptr(), path_len);
 
-		if (entry.encrypted) {
-			// Godot FileAccessEncrypted format:
-			//   magic u32 (0x43454447), md5 [u8;16], length u64, iv [u8;16],
-			//   ciphertext (padded to 16-byte blocks).
-			if (sz < 44) {
-				print_line("gdx_rust: encrypted entry too small: " + p_path);
-				return Ref<FileAccess>();
-			}
-			const uint8_t *raw = entry_data.ptr();
-			uint32_t magic;
-			memcpy(&magic, raw, 4);
-			if (magic != 0x43454447) {
-				print_line("gdx_rust: bad encrypted entry magic: " + p_path);
-				return Ref<FileAccess>();
-			}
-			const uint8_t *iv = raw + 4 + 16 + 8; // skip magic + md5 + length
-			uint64_t plain_len;
-			memcpy(&plain_len, raw + 4 + 16, 8);
+			// Compute the absolute offset within the image (what we registered).
+			// entry.offset already includes file_base.
+			uint64_t abs_offset = entry.offset;
 
-			uint64_t padded_len = plain_len;
-			if (padded_len % 16) {
-				padded_len += 16 - (padded_len % 16);
-			}
-			if (44 + padded_len > sz) {
-				print_line("gdx_rust: encrypted entry truncated: " + p_path);
-				return Ref<FileAccess>();
-			}
-
-			// Decrypt in place via Rust AES-256-CFB.
-			int drc = gdx_pck_aes256_cfb_decrypt(
-				script_encryption_key,
-				iv,
-				entry_data.ptrw() + 44,
-				(size_t)padded_len);
-			if (drc != 0) {
-				print_line("gdx_rust: failed to decrypt entry: " + p_path);
-				return Ref<FileAccess>();
-			}
-
-			// Truncate to plaintext length (drop header + padding).
-			Vector<uint8_t> plain;
-			plain.resize(plain_len);
-			memcpy(plain.ptrw(), entry_data.ptr() + 44, plain_len);
-			entry_data = std::move(plain);
+			PackedData::get_singleton()->add_path(
+				p_pack_path, path, abs_offset, entry.size, entry.md5, this, p_replace_files, entry.encrypted);
 		}
-
-		return memnew(FileAccessPackRustMem(std::move(entry_data), p_path));
 	}
 };
 
@@ -281,13 +295,22 @@ void initialize_gdx_rust_module(ModuleInitializationLevel p_level) {
 	ERR_FAIL_COND_MSG(gdx_abi_version() != GDX_EXPECTED_ABI, "gdx_rust: Rust/C++ ABI version mismatch.");
 	int rc = gdx_init();
 	ERR_FAIL_COND_MSG(rc != 0, "gdx_rust: gdx_init failed.");
+	gdx_set_log_callback(gdx_rust_log_cb);
+
+	// Point the Rust shader disk cache at a writable app-cache directory.
+	if (OS::get_singleton() != nullptr) {
+		String cache_dir = OS::get_singleton()->get_cache_dir().path_join("gdx_shader_cache");
+		CharString cs = cache_dir.utf8();
+		gdx_shader_set_cache_dir((const uint8_t *)cs.get_data(), (uintptr_t)cs.size());
+	}
 	print_line("gdx_rust: Rust core initialised.");
 
-	// Phase 1: register PCK/FileAccess hooks.
+	// Phase 1: register PCK/FileAccess hooks. Insert at FRONT so our zero-copy
+	// mmap path takes priority over the stock PackedSourcePCK.
 	PackedData *pd = PackedData::get_singleton();
 	if (pd) {
-		pd->add_pack_source(memnew(PackSourceRust));
-		print_line("gdx_rust: PackSourceRust registered.");
+		pd->add_pack_source(memnew(PackSourceRust), true);
+		print_line("gdx_rust: PackSourceRust registered (front).");
 	}
 }
 
