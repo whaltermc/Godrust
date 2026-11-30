@@ -54,7 +54,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.scons-cache
-          key: ${{ runner.os }}-scons-${{ matrix.arch }}-${{ matrix.target }}-${{ hashFiles('patches/*.patch', 'godot-module/**') }}
+          key: ${{ runner.os }}-scons-${{ matrix.arch }}-${{ matrix.target }}-${{ hashFiles('godot/**', 'godot-module/**') }}
           restore-keys: |
             ${{ runner.os }}-scons-${{ matrix.arch }}-${{ matrix.target }}-
             ${{ runner.os }}-scons-${{ matrix.arch }}-
@@ -85,11 +85,11 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('patches/*.patch', '**/gradle-wrapper.properties', '**/*.gradle') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('godot/platform/android/java/**/*.gradle', '**/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
 
-      - name: Setup Godot source (clone 4.1.4-stable + apply patches)
+      - name: Verify vendored engine layout
         run: |
           chmod +x scripts/ci-setup-engine.sh
           ./scripts/ci-setup-engine.sh
@@ -110,7 +110,10 @@ jobs:
           ANDROID_NDK_ROOT: ${{ env.ANDROID_NDK_HOME }}
           ANDROID_SDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}
         run: |
-          scons platform=android arch="${{ matrix.arch }}" target="${{ matrix.target }}" -j$(nproc)
+          # vulkan=no/opengl3=no: the stock C++ renderers replaced by the
+          # Rust/wgpu renderer (RenderingDevice+Forward+/Mobile, GLES3) are not
+          # compiled into the template at all.
+          scons platform=android arch="${{ matrix.arch }}" target="${{ matrix.target }}" vulkan=no opengl3=no -j$(nproc)
 
       - name: Generate Godot Templates
         env:

@@ -6,7 +6,7 @@
 - [x] Add the cargo build step to the SCons build for all enabled Android ABIs
 - [ ] Parity: screenshots, physics replay hashes, load times vs stock 4.1.4 on every test device
 - [ ] Verify 16 KB page size compatibility, APK size, memory and thermal behaviour
-- [x] Export the final patch series to `patches/`
+- [x] Retire the patch series — the engine is vendored at `godot/` and patched directly
 
 ## Execution plan (all milestones complete ✅)
 
@@ -129,10 +129,9 @@ exists).
       (Android 15 requirement) in `platform/android/SCsub`.
 - [ ] APK size, cold-start, memory and thermal log per milestone build.
 
-### M6 — Patch export ✅
+### M6 — Patch export ✅ (superseded: engine vendored)
 
-- [x] `scripts/export-patches.sh`: generates 555 patches from
-      `build/GODOT_BASE_COMMIT` (fe0e8e5) to current state.
-- [x] Patches in `patches/`: 555 files covering all modifications.
-- [ ] Final gate: fresh clone + `./scripts/bootstrap.sh` + patches apply +
-      arm64 build.
+- [x] The patch-replay workflow is retired: the patched engine is committed at
+      `godot/` and edited directly; `patches/` was removed (git history
+      retains the series). `scripts/export-patches.sh` now errors out.
+- [ ] Final gate: fresh clone + `./scripts/bootstrap.sh` + arm64 build.

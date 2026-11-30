@@ -16,7 +16,7 @@ physics, audio) in Rust.
 ## Building
 
 ```bash
-# Bootstrap: check tools, clone Godot 4.1.4-stable, apply patches, link module
+# Verify the vendored engine + module layout (idempotent)
 ./scripts/setup-engine.sh
 
 # Build release templates (Rust + scons + Gradle)
@@ -36,15 +36,15 @@ published from `v*` tags.
 
 1. Fork the repository.
 2. Create a feature branch: `git checkout -b feature/amazing-feature`.
-3. Bootstrap: `./scripts/setup-engine.sh`.
-4. Make changes — in `rust/` for Rust code, in `godot/` for engine code.
+3. Verify layout: `./scripts/setup-engine.sh`.
+4. Make changes — in `rust/` for Rust code, in `godot/` for engine code (the
+   engine is vendored and committed; patch it directly and commit normally).
 5. Run tests: `cargo test --workspace` and build:
    `./scripts/build-templates.sh ARCH=arm64 TARGET=template_debug`.
-6. Export engine changes: `./scripts/export-patches.sh`.
-7. Commit and push to your fork. Open a Pull Request.
+6. Commit and push to your fork. Open a Pull Request.
 
-> **Important:** `godot/` is never committed. `patches/` is the source of truth for every
-> engine change. If your PR changes engine behavior, it must include regenerated patches.
+> **Note:** the Godot engine at `godot/` is vendored in this repository (4.1.4-stable
+> base, MIT). Engine changes are plain commits — there is no patch series anymore.
 
 ## Code style
 

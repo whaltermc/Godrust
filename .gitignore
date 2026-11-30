@@ -1,6 +1,14 @@
-godot/
+# Build outputs (the vendored godot/ tree has its own .gitignore for engine
+# artifacts: godot/bin, *.gen.*, *.o, .gradle, ... — do not re-ignore godot/)
 build/
 rust/target/
 *.apk
 *.aab
 *.o
+
+# Android gradle build output inside the vendored engine (belt and braces)
+godot/platform/android/java/.gradle/
+godot/platform/android/java/build/
+godot/platform/android/java/app/build/
+godot/platform/android/java/lib/build/
+godot/platform/android/java/editor/build/

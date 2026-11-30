@@ -13,7 +13,7 @@
 Physics, audio and text shaping use Godot's stock servers (GodotPhysics3D, AudioServer
 with the OpenSL driver, TextServerAdvanced) — they work unmodified in this fork. Rust
 replacements were evaluated and removed: no measured gain justified the port cost.
-- `godot-module/gdx_rust`: registers `RenderingServerWgpu`, PCK hooks and other server replacements; calls into `gdx_ffi`.
+- `godot/modules/gdx_rust`: registers `RenderingServerWgpu`, PCK hooks and other server replacements; calls into `gdx_ffi`.
 
 ## Data flow (render)
 RenderingServer call (C++) -> record into a command buffer (POD) -> one FFI submit per frame/viewport -> Rust renderer builds render graph -> wgpu submit -> present.
