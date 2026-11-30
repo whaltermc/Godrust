@@ -14,13 +14,6 @@
 
 #include "gdx_ffi.h"
 
-// GPU backend enumeration matching Rust side.
-enum GpuBackend {
-	GPU_BACKEND_AUTO = 0,
-	GPU_BACKEND_VULKAN = 1,
-	GPU_BACKEND_GLES = 2,
-};
-
 static const uint32_t GDX_EXPECTED_ABI = 2;
 
 // Global resource ID allocator. Every RID handed out by this server (canvas
@@ -532,11 +525,21 @@ void RenderingServerWgpu::configure_surface(int p_width, int p_height) {
 }
 
 void RenderingServerWgpu::set_backend_priority(int p_backend0, int p_backend1, int p_backend2) {
-	GpuBackend backends[3] = {
-		GpuBackend(p_backend0 >= 0 && p_backend0 <= 2 ? p_backend0 : 0),
-		GpuBackend(p_backend1 >= 0 && p_backend1 <= 2 ? p_backend1 : 0),
-		GpuBackend(p_backend2 >= 0 && p_backend2 <= 2 ? p_backend2 : 0),
+	// Rust GpuBackend enum: Vulkan=0, Gles=1, Gl=2, Auto=3
+	// Map from Godot's priority order to Rust enum values
+	auto map_backend = [](int b) -> uint32_t {
+		if (b <= 0) return 3; // Auto
+		if (b == 1) return 0; // Vulkan
+		if (b == 2) return 1; // Gles
+		return 2; // Gl
 	};
+
+	uint32_t backends[3] = {
+		map_backend(p_backend0),
+		map_backend(p_backend1),
+		map_backend(p_backend2),
+	};
+
 	gfx_gpu_set_backend_priority(backends);
 	print_line("RenderingServerWgpu: GPU backend priority set.");
 }
@@ -3305,7 +3308,7 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 			}
 		}
 		for (const KeyValue<uint32_t, ShaderTranslationData> &S : shader_translations) {
-			const ShaderTranslationData ShaderTranslationData &tr = S.value;tr = S.value;
+			const ShaderTranslationData &tr = S.value;
 			if (tr.scene_uniform_buffer == 0) {
 				continue;
 			}
@@ -3335,17 +3338,15 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 
 	// Update camera uniforms and get active camera uniform buffer handle.
 	uint64_t camera_uniform_buffer = 0;
-	// for (uint32_t i = 1; i < camera_next_id; ++i) {
-	// 	if (!camera_store.has(i)) {
-	// 		continue;
-		CameraData &cam = camera_store[i];
+	for (const KeyValue<uint32_t, CameraData> &E : camera_store) {
+		const CameraData &cam = E.value;
 		update_camera_uniform(cam);
 		camera_uniform_buffer = cam.uniform_buffer;
 		// Use the first active camera for now.
 		break;
 	}
 	for (const KeyValue<uint32_t, CanvasItemData> &E : canvas_item_store) {
-		const CanvasItemData CanvasItemData &data = E.value;data = E.value;
+		const CanvasItemData &data = E.value;
 		if (!data.visible || data.draw_cmds.is_empty()) {
 			continue;
 		}
