@@ -3561,7 +3561,7 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 		dc.cmd_type = 100; // Custom type: 3D mesh instance
 		dc.aux = (md.vertex_stride & 0xFFFFu) | (md.index_width == 4 ? (1u << 16) : 0u);
 		dc.texture_handle = texture_handle;
-		dc.sort_key = (uint64_t)inst.layer_mask << 32 | i;
+		dc.sort_key = (uint64_t)inst.layer_mask << 32 | instance_slot;
 		gfx_draw_list_append(draw_list, &dc);
 		instance_slot++;
 	}
