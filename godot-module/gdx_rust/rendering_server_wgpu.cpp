@@ -3346,7 +3346,7 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 		break;
 	}
 	for (const KeyValue<uint32_t, CanvasItemData> &E : canvas_item_store) {
-		const CanvasItemData &data = E.value;
+		CanvasItemData &data = E.value;
 		if (!data.visible || data.draw_cmds.is_empty()) {
 			continue;
 		}
@@ -3373,7 +3373,7 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 				}
 			}
 		}
-		const CanvasItemDrawCmd *cmds_ptr = data.draw_cmds.ptrw();
+		CanvasItemDrawCmd *cmds_ptr = data.draw_cmds.ptrw();
 		for (int j = 0; j < data.draw_cmds.size(); ++j) {
 			const CanvasItemDrawCmd &cmd = cmds_ptr[j];
 			DrawCmd dc = {}; // zero-init: aux and unused params must not be garbage
@@ -3488,6 +3488,7 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 		}
 		// Clear per-frame commands after submission.
 		data.draw_cmds.clear();
+	}
 	}
 
 	// --- 3D Instance Rendering ---
