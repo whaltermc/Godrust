@@ -3339,13 +3339,13 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 	// Update camera uniforms and get active camera uniform buffer handle.
 	uint64_t camera_uniform_buffer = 0;
 	for (const KeyValue<uint32_t, CameraData> &E : camera_store) {
-		const CameraData &cam = E.value;
+		CameraData &cam = E.value;
 		update_camera_uniform(cam);
 		camera_uniform_buffer = cam.uniform_buffer;
 		// Use the first active camera for now.
 		break;
 	}
-	for (const KeyValue<uint32_t, CanvasItemData> &E : canvas_item_store) {
+	for (KeyValue<uint32_t, CanvasItemData> &E : canvas_item_store) {
 		CanvasItemData &data = E.value;
 		if (!data.visible || data.draw_cmds.is_empty()) {
 			continue;
@@ -3502,6 +3502,7 @@ void RenderingServerWgpu::draw(bool  p_swap_buffers, double  frame_step) {
 	for (uint32_t i = 1; i < resource_next_id.load(); ++i) {
 		if (!instance_store.has(i)) {
 			continue;
+		}
 		InstanceData &inst = instance_store[i];
 		if (!inst.visible) {
 			continue;
