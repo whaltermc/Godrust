@@ -135,7 +135,9 @@ jobs:
             x86_64) ABI="x86_64" ;;
           esac
           cd godot/bin
-          for f in godot-rust-lib.*.aar; do
+          # gradle emits godot-lib.<target>.aar; suffix the ABI so the two arch
+          # jobs do not overwrite each other in the rolling release.
+          for f in godot-lib.*.aar; do
             [ -e "$f" ] || continue
             mv "$f" "${f%.aar}.${ABI}.aar"
           done

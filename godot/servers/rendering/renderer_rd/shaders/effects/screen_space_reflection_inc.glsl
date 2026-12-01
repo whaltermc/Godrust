@@ -1,6 +1,6 @@
 layout(constant_id = 0) const bool sc_multiview = false;
 
-layout(set = 4, binding = 0, std140) uniform SceneData {
+layout(set = 0, binding = 2, std140) uniform SceneData {
 	mat4x4 projection[2];
 	mat4x4 inv_projection[2];
 	vec4 eye_offset[2];
