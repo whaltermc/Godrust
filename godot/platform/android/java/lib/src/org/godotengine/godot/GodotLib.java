@@ -48,7 +48,7 @@ import javax.microedition.khronos.opengles.GL10;
  */
 public class GodotLib {
 	static {
-		System.loadLibrary("godrust_android");
+		System.loadLibrary("godot_android");
 	}
 
 	/**
