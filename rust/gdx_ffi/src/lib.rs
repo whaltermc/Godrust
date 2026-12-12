@@ -353,7 +353,7 @@ pub extern "C" fn gdx_rd_get_pipeline_cache_uuid(buf: *mut u8) -> u32 {
 
 #[no_mangle]
 pub extern "C" fn gdx_rd_get_swap_chain_ideal_formats(buf: *mut u32, max: u32) -> u32 {
-    const FORMATS: [u32; 2] = [47, 37]; // B8G8R8A8_UNORM, R8G8B8A8_UNORM
+    const FORMATS: [u32; 2] = [43, 36]; // DATA_FORMAT_B8G8R8A8_UNORM, DATA_FORMAT_R8G8B8A8_UNORM
     if buf.is_null() || max == 0 {
         return 2;
     }

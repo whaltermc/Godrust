@@ -59,13 +59,15 @@ pub const TEXTURE_2D_ARRAY: u32 = 5;
 pub const TEXTURE_CUBE_ARRAY: u32 = 6;
 pub const TEXTURE_MAX: u32 = 7;
 
-/// Uniform types, mirroring `RenderingDevice::UniformType`.
+/// Uniform types, mirroring `RenderingDevice::UniformType` (Godot 4.1.4).
 pub const UNIFORM_TYPE_SAMPLER: u32 = 0;
-pub const UNIFORM_TYPE_COMBINED_IMAGE_SAMPLER: u32 = 1;
+/// Godot passes interleaved ids `[sampler, texture, ...]`; the C++ side
+/// unwraps one pair per FFI row: `id` = texture, `id_aux` = sampler.
+pub const UNIFORM_TYPE_SAMPLER_WITH_TEXTURE: u32 = 1;
 pub const UNIFORM_TYPE_TEXTURE: u32 = 2;
 pub const UNIFORM_TYPE_IMAGE: u32 = 3;
 pub const UNIFORM_TYPE_TEXTURE_BUFFER: u32 = 4;
-pub const UNIFORM_TYPE_SAMPLER_WITH_TEXTURE: u32 = 5;
+pub const UNIFORM_TYPE_SAMPLER_WITH_TEXTURE_BUFFER: u32 = 5;
 pub const UNIFORM_TYPE_IMAGE_BUFFER: u32 = 6;
 pub const UNIFORM_TYPE_UNIFORM_BUFFER: u32 = 7;
 pub const UNIFORM_TYPE_STORAGE_BUFFER: u32 = 8;
@@ -348,7 +350,7 @@ pub struct FfiUniformEntry {
     pub uniform_type: u32,
     pub binding: u32,
     /// Resource id (texture/buffer/sampler or pair encoded by the C++ side
-    /// for SAMPLER_WITH_TEXTURE: sampler in `id`, texture in `id_aux`).
+    /// for SAMPLER_WITH_TEXTURE: texture in `id`, sampler in `id_aux`).
     pub id: u64,
     pub id_aux: u64,
     /// Array size for `UNIFORM_TYPE_*` array uniforms; 1 for scalars.
@@ -407,7 +409,11 @@ pub struct FfiRenderPipelineDesc {
     // PipelineRasterizationState
     pub line_width: f32,
     pub polygon_cull_mode: u32,
+    pub front_face: u32,
     pub depth_bias_mode: u32,
+    pub depth_bias_constant: f32,
+    pub depth_bias_slope: f32,
+    pub depth_bias_clamp: f32,
     // PipelineMultisampleState
     pub sample_count: u32,
     pub sample_mask: u32,

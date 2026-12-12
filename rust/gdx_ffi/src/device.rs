@@ -478,19 +478,20 @@ impl GpuDevice {
         _layer: u32,
     ) -> Result<(), u32> {
         let _ = id;
-        let (_bw, bh) = formats::format_block_dims(fmt.format);
+        let (bw, bh) = formats::format_block_dims(fmt.format);
         let bpb = formats::format_bytes_per_block(fmt.format)
             .ok_or_else(|| map_err("no bytes per block for upload"))?;
         let rows = height.div_ceil(bh);
-        let bytes_per_row = rows * bpb;
-        if data.len() as u64 != bytes_per_row as u64 * rows as u64 * depth_layers as u64 {
+        let tight_row_bytes = width.div_ceil(bw) * bpb;
+        let expected = tight_row_bytes as u64 * rows as u64 * depth_layers as u64;
+        if data.len() as u64 != expected {
             return Err(map_err(format!(
                 "texture upload size mismatch: got {}, expected {}",
                 data.len(),
-                bytes_per_row as u64 * rows as u64 * depth_layers as u64
+                expected
             )));
         }
-        let bytes_per_row = (bytes_per_row + 255) & !255;
+        let bytes_per_row = (tight_row_bytes + 255) & !255;
         if bytes_per_row as u64 > self.limits.max_texture_dimension_2d as u64 * 64 {
             return Err(map_err("texture upload row pitch exceeds limit"));
         }
@@ -649,9 +650,15 @@ impl GpuDevice {
         let bpb = formats::format_bytes_per_block(slot.data_format).unwrap_or(4);
         let mip_w = (slot.width >> mip).max(1);
         let mip_h = (slot.height >> mip).max(1);
+        let mip_d = (slot.depth >> mip).max(1);
+        let images = if slot.texture_type == crate::consts::TEXTURE_3D {
+            mip_d
+        } else {
+            slot.layers.max(1)
+        };
         let rows = mip_h.div_ceil(bh);
         let row_bytes = mip_w.div_ceil(bw) * bpb;
-        Ok(row_bytes as u64 * rows as u64 * slot.layers.max(1) as u64)
+        Ok(row_bytes as u64 * rows as u64 * images as u64)
     }
 
     pub fn texture_get_data(
@@ -848,29 +855,19 @@ impl GpuDevice {
                     id: e.id,
                     array_size: e.array_size.max(1),
                 }),
-                UNIFORM_TYPE_COMBINED_IMAGE_SAMPLER => {
-                    out.push(UniformResource {
-                        kind: UniformResKind::Texture,
-                        binding: e.binding,
-                        id: e.id,
-                        array_size: e.array_size.max(1),
-                    });
-                    out.push(UniformResource {
-                        kind: UniformResKind::Sampler,
-                        binding: e.binding + crate::spirv_split::SAMPLER_BINDING_OFFSET,
-                        id: e.id_aux,
-                        array_size: e.array_size.max(1),
-                    });
-                }
                 UNIFORM_TYPE_SAMPLER_WITH_TEXTURE => {
+                    // Godot 4.1 passes interleaved [sampler, texture] ids; the
+                    // C++ side unwraps one pair per row (id = texture,
+                    // id_aux = sampler). SPIR-V has them split at binding and
+                    // binding + SAMPLER_BINDING_OFFSET.
                     out.push(UniformResource {
-                        kind: UniformResKind::Sampler,
+                        kind: UniformResKind::Texture,
                         binding: e.binding,
                         id: e.id,
                         array_size: e.array_size.max(1),
                     });
                     out.push(UniformResource {
-                        kind: UniformResKind::Texture,
+                        kind: UniformResKind::Sampler,
                         binding: e.binding + crate::spirv_split::SAMPLER_BINDING_OFFSET,
                         id: e.id_aux,
                         array_size: e.array_size.max(1),
@@ -882,7 +879,21 @@ impl GpuDevice {
                     id: e.id,
                     array_size: 1,
                 }),
-                UNIFORM_TYPE_STORAGE_BUFFER | UNIFORM_TYPE_IMAGE_BUFFER => {
+                UNIFORM_TYPE_STORAGE_BUFFER => out.push(UniformResource {
+                    kind: UniformResKind::Buffer { storage: true },
+                    binding: e.binding,
+                    id: e.id,
+                    array_size: 1,
+                }),
+                UNIFORM_TYPE_IMAGE => out.push(UniformResource {
+                    kind: UniformResKind::StorageTexture,
+                    binding: e.binding,
+                    id: e.id,
+                    array_size: e.array_size.max(1),
+                }),
+                // Texel-buffer stubs: Godot texture/image buffers are created
+                // as storage buffers on this backend (documented limitation).
+                UNIFORM_TYPE_TEXTURE_BUFFER | UNIFORM_TYPE_IMAGE_BUFFER => {
                     out.push(UniformResource {
                         kind: UniformResKind::Buffer { storage: true },
                         binding: e.binding,
@@ -890,12 +901,6 @@ impl GpuDevice {
                         array_size: 1,
                     })
                 }
-                UNIFORM_TYPE_IMAGE | UNIFORM_TYPE_TEXTURE_BUFFER => out.push(UniformResource {
-                    kind: UniformResKind::StorageTexture,
-                    binding: e.binding,
-                    id: e.id,
-                    array_size: e.array_size.max(1),
-                }),
                 other => {
                     return Err(map_err(format!("unsupported uniform type {}", other)));
                 }
@@ -1249,7 +1254,11 @@ impl GpuDevice {
         let primitive = wgpu::PrimitiveState {
             topology,
             strip_index_format: None,
-            front_face: wgpu::FrontFace::Cw,
+            front_face: if desc.front_face == POLYGON_FRONT_FACE_COUNTER_CLOCKWISE {
+                wgpu::FrontFace::Ccw
+            } else {
+                wgpu::FrontFace::Cw
+            },
             cull_mode: match desc.polygon_cull_mode {
                 CULL_MODE_NONE => None,
                 CULL_MODE_FRONT => Some(wgpu::Face::Front),
@@ -1287,9 +1296,9 @@ impl GpuDevice {
                 }),
                 stencil,
                 bias: wgpu::DepthBiasState {
-                    constant: 0,
-                    slope_scale: 0.0,
-                    clamp: 0.0,
+                    constant: desc.depth_bias_constant as i32,
+                    slope_scale: desc.depth_bias_slope,
+                    clamp: desc.depth_bias_clamp,
                 },
             }
         });
