@@ -75,7 +75,7 @@
 #include "servers/physics_server_2d.h"
 #include "servers/physics_server_3d.h"
 #include "servers/register_server_types.h"
-#include "modules/gdx_rust/rendering_server_wgpu.h" // gdx_rust module: the only rendering server in this fork
+#include "servers/rendering/rendering_server_default.h"
 #include "servers/text/text_server_dummy.h"
 #include "servers/text_server.h"
 #include "servers/xr_server.h"
@@ -114,10 +114,6 @@
 
 #ifdef MODULE_GDSCRIPT_ENABLED
 #include "modules/gdscript/gdscript.h"
-#endif
-
-#ifdef MODULE_GDX_RUST_ENABLED
-#include "modules/gdx_rust/register_types.h"
 #endif
 
 /* Static members */
@@ -161,11 +157,6 @@ String tablet_driver = "";
 String text_driver = "";
 String rendering_driver = "";
 String rendering_method = "";
-// wgpu backend selection (auto/vulkan/gles). Declared at file scope because
-// Main::setup() contains `goto error;` jumps: a goto must not bypass the
-// initialization of a variable still in scope at the label.
-String backend_hints = "auto,vulkan,gles";
-String default_backend = "auto";
 static int text_driver_idx = -1;
 static int display_driver_idx = -1;
 static int audio_driver_idx = -1;
@@ -428,7 +419,8 @@ void Main::print_help(const char *p_binary) {
 	}
 	OS::get_singleton()->print("].\n");
 
-	OS::get_singleton()->print("  --rendering-backend <backend>     Rendering backend: auto, vulkan, gles.\n");
+	OS::get_singleton()->print("  --rendering-method <renderer>     Renderer name. Requires driver support.\n");
+	OS::get_singleton()->print("  --rendering-driver <driver>       Rendering driver (depends on display driver).\n");
 	OS::get_singleton()->print("  --gpu-index <device_index>        Use a specific GPU (run with --verbose to get available device list).\n");
 	OS::get_singleton()->print("  --text-driver <driver>            Text driver (Fonts, BiDi, shaping).\n");
 	OS::get_singleton()->print("  --tablet-driver <driver>          Pen tablet input driver.\n");
@@ -857,7 +849,6 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		}
 		if (I->get() == "--audio-driver" ||
 				I->get() == "--display-driver" ||
-				I->get() == "--rendering-backend" ||
 				I->get() == "--rendering-method" ||
 				I->get() == "--rendering-driver") {
 			if (I->next()) {
@@ -968,37 +959,21 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 				OS::get_singleton()->print("Missing display driver argument, aborting.\n");
 				goto error;
 			}
-		} else if (I->get() == "--rendering-backend") {
+		} else if (I->get() == "--rendering-method") {
 			if (I->next()) {
 				rendering_method = I->next()->get();
 				N = I->next()->next();
 			} else {
-				OS::get_singleton()->print("Missing rendering backend argument, aborting.\n");
+				OS::get_singleton()->print("Missing renderer name argument, aborting.\n");
 				goto error;
 			}
-		} else if (I->get() == "--rendering-method") {
-			// Legacy Godot renderer arg: every renderer name is accepted and
-			// mapped onto the single wgpu renderer (forward_plus/mobile use the
-			// Vulkan backend, gl_compatibility the GLES backend).
-			if (I->next()) {
-				String legacy_renderer = I->next()->get().to_lower();
-				if (legacy_renderer == "gl_compatibility" || legacy_renderer == "opengl3" || legacy_renderer == "gles3") {
-					rendering_method = "gles";
-				} else if (legacy_renderer == "forward_plus" || legacy_renderer == "mobile" || legacy_renderer == "vulkan") {
-					rendering_method = "vulkan";
-				} else {
-					rendering_method = "auto";
-				}
-				print_line(vformat("Legacy renderer '%s' requested; using the wgpu renderer with the '%s' backend.", legacy_renderer, rendering_method));
-				N = I->next()->next();
-			}
 		} else if (I->get() == "--rendering-driver") {
-			// Legacy driver arg (vulkan, opengl3, gles3, ...): accepted and
-			// always mapped to wgpu, the fork's only rendering driver. Without
-			// this the engine used to abort with "Unknown rendering driver".
 			if (I->next()) {
-				print_line(vformat("Legacy rendering driver '%s' requested; using the wgpu driver instead.", I->next()->get()));
+				rendering_driver = I->next()->get();
 				N = I->next()->next();
+			} else {
+				OS::get_singleton()->print("Missing rendering driver argument, aborting.\n");
+				goto error;
 			}
 		} else if (I->get() == "-f" || I->get() == "--fullscreen") { // force fullscreen
 
@@ -1517,14 +1492,6 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		}
 	}
 
-#ifdef MODULE_GDX_RUST_ENABLED
-	// Register the Rust zero-copy PCK source BEFORE ProjectSettings parses the
-	// main pack. Module CORE-level init runs after globals->setup() and would
-	// leave the main pack to the stock C++ pack source, whose entry-by-entry
-	// parse through the Java-backed FileAccess takes minutes on Android.
-	gdx_rust_early_init();
-#endif
-
 	if (globals->setup(project_path, main_pack, upwards, editor) == OK) {
 #ifdef TOOLS_ENABLED
 		found_project = true;
@@ -1657,44 +1624,187 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		String driver_hints = "";
 #ifdef VULKAN_ENABLED
 		driver_hints = "vulkan";
+#elif defined(WGPU_ENABLED)
+		driver_hints = "vulkan,wgpu";
 #endif
 
+		String default_driver = driver_hints.get_slice(",", 0);
+
+		// For now everything defaults to vulkan when available. This can change in future updates.
+		GLOBAL_DEF("rendering/rendering_device/driver", default_driver);
+		GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/rendering_device/driver.windows", PROPERTY_HINT_ENUM, driver_hints), default_driver);
+		GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/rendering_device/driver.linuxbsd", PROPERTY_HINT_ENUM, driver_hints), default_driver);
+		GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/rendering_device/driver.android", PROPERTY_HINT_ENUM, driver_hints), default_driver);
+		GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/rendering_device/driver.ios", PROPERTY_HINT_ENUM, driver_hints), default_driver);
+		GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/rendering_device/driver.macos", PROPERTY_HINT_ENUM, driver_hints), default_driver);
+
+		driver_hints = "";
+#ifdef GLES3_ENABLED
+		driver_hints += "opengl3";
+#endif
+
+		default_driver = driver_hints.get_slice(",", 0);
+
+		GLOBAL_DEF("rendering/gl_compatibility/driver", default_driver);
+		GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/gl_compatibility/driver.windows", PROPERTY_HINT_ENUM, driver_hints), default_driver);
+		GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/gl_compatibility/driver.linuxbsd", PROPERTY_HINT_ENUM, driver_hints), default_driver);
+		GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/gl_compatibility/driver.web", PROPERTY_HINT_ENUM, driver_hints), default_driver);
+		GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/gl_compatibility/driver.android", PROPERTY_HINT_ENUM, driver_hints), default_driver);
+		GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/gl_compatibility/driver.ios", PROPERTY_HINT_ENUM, driver_hints), default_driver);
+		GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/gl_compatibility/driver.macos", PROPERTY_HINT_ENUM, driver_hints), default_driver);
+		GLOBAL_DEF_RST("rendering/gl_compatibility/nvidia_disable_threaded_optimization", true);
 	}
 
-	// wgpu rendering backend selection: auto, vulkan, gles
-// We use rendering_method variable to store the backend choice
+	// Start with RenderingDevice-based backends. Should be included if any RD driver present.
+#ifdef VULKAN_ENABLED
+	renderer_hints = "forward_plus,mobile";
+	default_renderer_mobile = "mobile";
+#elif defined(WGPU_ENABLED)
+	renderer_hints = "forward_plus,mobile";
+	default_renderer_mobile = "mobile";
+#endif
 
-if (!rendering_method.is_empty()) {
-	if (rendering_method != "auto" &&
-			rendering_method != "vulkan" &&
-			rendering_method != "gles") {
-		OS::get_singleton()->print("Unknown rendering backend '%s', aborting. Valid options are: %s\n", rendering_method.utf8().get_data(), backend_hints.utf8().get_data());
-		goto error;
+	// And Compatibility next, or first if Vulkan is disabled.
+#ifdef GLES3_ENABLED
+	if (!renderer_hints.is_empty()) {
+		renderer_hints += ",";
 	}
-}
+	renderer_hints += "gl_compatibility";
+	if (default_renderer_mobile.is_empty()) {
+		default_renderer_mobile = "gl_compatibility";
+	}
+	// Default to Compatibility when using the project manager.
+	if (rendering_driver.is_empty() && rendering_method.is_empty() && project_manager) {
+		rendering_driver = "opengl3";
+		rendering_method = "gl_compatibility";
+		default_renderer_mobile = "gl_compatibility";
+	}
+#endif
+	if (renderer_hints.is_empty()) {
+		ERR_PRINT("No renderers available.");
+	}
 
-// Default to ProjectSettings default if nothing set on the command line.
-if (rendering_method.is_empty()) {
-	rendering_method = GLOBAL_GET("rendering/wgpu/backend");
-}
+	if (!rendering_method.is_empty()) {
+		if (rendering_method != "forward_plus" &&
+				rendering_method != "mobile" &&
+				rendering_method != "gl_compatibility") {
+			OS::get_singleton()->print("Unknown renderer name '%s', aborting. Valid options are: %s\n", rendering_method.utf8().get_data(), renderer_hints.utf8().get_data());
+			goto error;
+		}
+	}
 
-// Store the backend choice for the rendering server
-rendering_driver = "wgpu";  // Single rendering driver for wgpu
-OS::get_singleton()->set_current_rendering_driver_name(rendering_driver);
-OS::get_singleton()->set_current_rendering_method(rendering_method);
+	if (!rendering_driver.is_empty()) {
+		// As the rendering drivers available may depend on the display driver and renderer
+		// selected, we can't do an exhaustive check here, but we can look through all
+		// the options in all the display drivers for a match.
 
-// Define the wgpu backend project setting
-GLOBAL_DEF_RST_BASIC(PropertyInfo(Variant::STRING, "rendering/wgpu/backend", PROPERTY_HINT_ENUM, backend_hints), default_backend);
+		bool found = false;
+		for (int i = 0; i < DisplayServer::get_create_function_count(); i++) {
+			Vector<String> r_drivers = DisplayServer::get_create_function_rendering_drivers(i);
 
-// Default backend for mobile - prefer vulkan
-GLOBAL_DEF_RST_BASIC("rendering/wgpu/backend.mobile", "auto");
+			for (int d = 0; d < r_drivers.size(); d++) {
+				if (rendering_driver == r_drivers[d]) {
+					found = true;
+					break;
+				}
+			}
+		}
 
-// always convert to lower case for consistency in the code
-rendering_method = rendering_method.to_lower();
-rendering_driver = rendering_driver.to_lower();
+		if (!found) {
+			OS::get_singleton()->print("Unknown rendering driver '%s', aborting.\nValid options are ",
+					rendering_driver.utf8().get_data());
 
-// Log the selected rendering backend
-print_line(vformat("Rendering backend: %s (driver: %s)", rendering_method, rendering_driver));
+			for (int i = 0; i < DisplayServer::get_create_function_count(); i++) {
+				Vector<String> r_drivers = DisplayServer::get_create_function_rendering_drivers(i);
+
+				for (int d = 0; d < r_drivers.size(); d++) {
+					OS::get_singleton()->print("'%s', ", r_drivers[d].utf8().get_data());
+				}
+			}
+
+			OS::get_singleton()->print(".\n");
+
+			goto error;
+		}
+
+		// Set a default renderer if none selected. Try to choose one that matches the driver.
+		if (rendering_method.is_empty()) {
+			if (rendering_driver == "opengl3") {
+				rendering_method = "gl_compatibility";
+			} else {
+				rendering_method = "forward_plus";
+			}
+		}
+
+		// Now validate whether the selected driver matches with the renderer.
+		bool valid_combination = false;
+		Vector<String> available_drivers;
+#ifdef VULKAN_ENABLED
+		if (rendering_method == "forward_plus" || rendering_method == "mobile") {
+			available_drivers.push_back("vulkan");
+		}
+#elif defined(WGPU_ENABLED)
+		if (rendering_method == "forward_plus" || rendering_method == "mobile") {
+			available_drivers.push_back("vulkan"); // Aliased to the wgpu backend.
+			available_drivers.push_back("wgpu");
+		}
+#endif
+#ifdef GLES3_ENABLED
+		if (rendering_method == "gl_compatibility") {
+			available_drivers.push_back("opengl3");
+		}
+#endif
+		if (available_drivers.is_empty()) {
+			OS::get_singleton()->print("Unknown renderer name '%s', aborting.\n", rendering_method.utf8().get_data());
+			goto error;
+		}
+
+		for (int i = 0; i < available_drivers.size(); i++) {
+			if (rendering_driver == available_drivers[i]) {
+				valid_combination = true;
+				break;
+			}
+		}
+
+		if (!valid_combination) {
+			OS::get_singleton()->print("Invalid renderer/driver combination '%s' and '%s', aborting. %s only supports the following drivers ", rendering_method.utf8().get_data(), rendering_driver.utf8().get_data(), rendering_method.utf8().get_data());
+
+			for (int d = 0; d < available_drivers.size(); d++) {
+				OS::get_singleton()->print("'%s', ", available_drivers[d].utf8().get_data());
+			}
+
+			OS::get_singleton()->print(".\n");
+
+			goto error;
+		}
+	}
+
+	default_renderer = renderer_hints.get_slice(",", 0);
+	GLOBAL_DEF_RST_BASIC(PropertyInfo(Variant::STRING, "rendering/renderer/rendering_method", PROPERTY_HINT_ENUM, renderer_hints), default_renderer);
+	GLOBAL_DEF_RST_BASIC("rendering/renderer/rendering_method.mobile", default_renderer_mobile);
+	GLOBAL_DEF_RST_BASIC("rendering/renderer/rendering_method.web", "gl_compatibility"); // This is a bit of a hack until we have WebGPU support.
+
+	// Default to ProjectSettings default if nothing set on the command line.
+	if (rendering_method.is_empty()) {
+		rendering_method = GLOBAL_GET("rendering/renderer/rendering_method");
+	}
+
+	if (rendering_driver.is_empty()) {
+		if (rendering_method == "gl_compatibility") {
+			rendering_driver = GLOBAL_GET("rendering/gl_compatibility/driver");
+		} else {
+			rendering_driver = GLOBAL_GET("rendering/rendering_device/driver");
+		}
+	}
+
+	// note this is the desired rendering driver, it doesn't mean we will get it.
+	// TODO - make sure this is updated in the case of fallbacks, so that the user interface
+	// shows the correct driver string.
+	OS::get_singleton()->set_current_rendering_driver_name(rendering_driver);
+	OS::get_singleton()->set_current_rendering_method(rendering_method);
+
+	// always convert to lower case for consistency in the code
+	rendering_driver = rendering_driver.to_lower();
 
 	if (use_custom_res) {
 		if (!force_res) {
@@ -2176,7 +2286,7 @@ Error Main::setup2() {
 
 	/* Initialize Rendering Server */
 
-	rendering_server = memnew(RenderingServerWgpu());
+	rendering_server = memnew(RenderingServerDefault(OS::get_singleton()->get_render_thread_mode() == OS::RENDER_SEPARATE_THREAD));
 
 	rendering_server->init();
 	//rendering_server->call_set_use_vsync(OS::get_singleton()->_use_vsync);

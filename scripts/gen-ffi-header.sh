@@ -1,28 +1,34 @@
 #!/usr/bin/env bash
-# Regenerate the C ABI header (gdx_ffi.h) from the Rust gdx_ffi crate via
-# cbindgen. Run this after changing any #[repr(C)] or extern "C" declaration
-# in rust/gdx_ffi.
-# Usage: ./scripts/gen-ffi-header.sh
+# Verify the hand-maintained FFI header (godot/drivers/wgpu_rd/gdx_rd_ffi.h)
+# is in place and mentions the sentinel constants shared with the Rust crate.
+# The header is NOT generated: update it by hand whenever a #[repr(C)] POD in
+# rust/gdx_ffi/src/consts.rs changes, keeping both sides in sync.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+HEADER="$ROOT/godot/drivers/wgpu_rd/gdx_rd_ffi.h"
 
-# The gdx_rust module lives in the vendored engine tree; fall back to the old
-# godot-module/ location for checkouts that predate the layout migration.
-if [ -d "$ROOT/godot/modules/gdx_rust" ]; then
-  MODULE_DIR="$ROOT/godot/modules/gdx_rust"
-elif [ -d "$ROOT/godot-module/gdx_rust" ]; then
-  MODULE_DIR="$ROOT/godot-module/gdx_rust"
-else
-  echo "ERROR: gdx_rust module not found (expected godot/modules/gdx_rust)." >&2
-  exit 1
-fi
+[ -f "$HEADER" ] || { echo "ERROR: $HEADER missing." >&2; exit 1; }
 
-command -v cbindgen >/dev/null 2>&1 || {
-  echo "error: cbindgen not found. Install with: cargo install cbindgen" >&2
-  exit 1
-}
+for sentinel in \
+  GDX_RD_UNIFORM_TYPE_SAMPLER_WITH_TEXTURE \
+  GDX_RD_FORMAT_ID_SAME \
+  GDX_RD_SAMPLER_BINDING_OFFSET \
+  GdxRdRenderPipelineDesc \
+  GdxRdDrawListParams; do
+  grep -q "$sentinel" "$HEADER" || {
+    echo "ERROR: $HEADER is missing sentinel '$sentinel' — header and rust/gdx_ffi/src/consts.rs are out of sync." >&2
+    exit 1
+  }
+done
 
-cd "$ROOT/rust"
-cbindgen --config gdx_ffi/cbindgen.toml --crate gdx_ffi \
-  --output "$MODULE_DIR/gdx_ffi.h"
-echo "Wrote $MODULE_DIR/gdx_ffi.h"
+for sentinel in \
+  "pub struct FfiRenderPipelineDesc" \
+  "pub struct FfiDrawListParams" \
+  "SAMPLER_BINDING_OFFSET"; do
+  grep -rq "$sentinel" "$ROOT/rust/gdx_ffi/src/" || {
+    echo "ERROR: rust/gdx_ffi is missing sentinel '$sentinel'." >&2
+    exit 1
+  }
+done
+
+echo "FFI header OK: $HEADER (hand-maintained, mirrors rust/gdx_ffi/src/consts.rs)"

@@ -36,6 +36,9 @@
 #if defined(VULKAN_ENABLED)
 class VulkanContextAndroid;
 class RenderingDeviceVulkan;
+#if defined(WGPU_ENABLED)
+class RenderingDeviceWgpu;
+#endif
 #endif
 
 class DisplayServerAndroid : public DisplayServer {
@@ -75,6 +78,10 @@ class DisplayServerAndroid : public DisplayServer {
 #if defined(VULKAN_ENABLED)
 	VulkanContextAndroid *context_vulkan = nullptr;
 	RenderingDeviceVulkan *rendering_device_vulkan = nullptr;
+#endif
+
+#if defined(WGPU_ENABLED)
+	RenderingDeviceWgpu *rendering_device_wgpu = nullptr;
 #endif
 
 	ObjectID window_attached_instance_id;
