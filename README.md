@@ -1,15 +1,42 @@
 # Godrust
 
-Android-only fork of **Godot 4.1.4-stable** with a Rust/wgpu renderer. Heavy engine internals
-(PCK parsing, decoding, render loop) are rebuilt in Rust; wgpu is the only renderer. Existing
-Godot games run unmodified — authoring and import stay on stock Godot 4.1.4 desktop.
+Android-only fork of **Godot 4.1.4-stable** with a wgpu-backed
+`RenderingDevice`. The stock **Forward+** and **Forward Mobile** renderers run
+unchanged on top of it — no custom renderer, no RenderingServer rewrite.
+Existing Godot games run unmodified; authoring and import stay on stock
+Godot 4.1.4 desktop.
+
+## How it works
+
+```
+stock Forward+/Mobile renderers  (godot/servers/rendering/renderer_rd/*, unmodified)
+            │
+   RenderingDevice interface
+            │
+RenderingDeviceWgpu  (godot/drivers/wgpu_rd/ — C++ registries + command streams)
+            │
+   gdx_ffi C ABI  (rust/gdx_ffi — hand-maintained POD header: gdx_rd_ffi.h)
+            │
+  Rust wgpu device  (SPIR-V ingestion, sampler split, formats, pass execution)
+```
+
+- The C++ driver implements all `RenderingDevice` pure virtuals, keeps RID
+  registries, and records draw/compute lists as byte streams; the Rust side
+  owns the wgpu device/queue/surface and replays the streams as passes.
+- Godot's own GLSL→SPIR-V compiler output is ingested directly (naga SPIR-V
+  parse). Combined `sampler2D` bindings are split into texture-at-N /
+  sampler-at-N+500 pairs at shader load and re-joined at bind-group build.
+- The `vulkan` driver name is aliased to the wgpu backend at runtime, so
+  projects requesting Forward+/Mobile (the stock default on Android) get wgpu
+  without any project change.
 
 ## Using Godrust (game developers)
 
 ### 1. Get the export templates
 
-Download the latest `.tpz` from the [Releases page](https://github.com/whaltermc/Godrust/releases/latest)
-(or build them yourself — see below).
+Download the latest `.tpz` from the
+[Releases page](https://github.com/whaltermc/Godrust/releases/latest) (or
+build them yourself — see below).
 
 ### 2. Install the templates in Godot
 
@@ -24,71 +51,53 @@ In **Project → Export → Add → Android**, set:
 | Setting | Value |
 |---|---|
 | Package name | your.game.package |
-| Renderer | **Forward Mobile** or **Compatibility** (both map to wgpu at runtime) |
+| Renderer | **Forward Plus** or **Forward Mobile** (both run on wgpu) |
 | Architecture | arm64-v8a (x86_64 for emulator) |
 
 ### 4. Export and run
-
-**Export Project** produces an `.apk`. Install and run on device:
 
 ```bash
 adb install your-game.apk
 adb logcat -s godot | head   # check startup logs
 ```
 
-Any rendering method the project was authored with is ignored at runtime — Godrust routes
-all rendering through its Rust/wgpu pipeline. Backend priority (Vulkan → GLES → GL) is
-selected automatically at startup; the first working backend wins.
-
-### 5. Export an AAR (embedding in your own Android app)
-
-The `.aar` from CI is `org.godotengine:godot-rust`. Add it as a library dependency in
-your Gradle project and host the engine view like any Godot Android template.
-
 ## What changes vs stock Godot
 
 | Stock Godot 4.1.4 | Godrust |
 |---|---|
-| Forward+, Mobile, GLES3, RenderingDevice renderers | wgpu (Vulkan → GLES → GL priority) only |
-| C++ render loop | Rust render loop via batched C ABI FFI |
-| PCK/resource loading in C++ | PCK parse/index/lookup in Rust (`gdx_pck`) |
-| Godot shader → GLSL | Godot shader → WGSL via naga (`gdx_shader`) |
-| Android export templates | arm64-v8a, x86_64 (`template_release`/`template_debug`) |
+| Vulkan `RenderingDeviceVulkan` driver | `RenderingDeviceWgpu` (Rust wgpu) driver |
+| Forward+, Mobile renderers | unmodified, run on the wgpu RD |
+| GLES3 compatibility renderer | not built (`opengl3=no`) |
+| Everything else | stock 4.1.4 |
 
-The Godot **4.1.4-stable engine is vendored** in `godot/` and patched directly — engine
-changes are normal commits in this repository. The old clone-and-replay patch workflow
-(`patches/`) is retired. The Rust module lives at `godot/modules/gdx_rust` (migrated from
-the old `godot-module/` location by `scripts/setup-engine.sh`).
+The Godot **4.1.4-stable engine is vendored** in `godot/` (reset to stock and
+patched directly — engine changes are normal commits in this repository).
 
 ## Subsystem status
 
-| Crate | Godot equivalent | State | Wired into C++ | Notes |
-|---|---|---|---|---|
-| `gdx_pck` | FileAccessPack | Complete | Yes | PCK parse/index/lookup; AES-256 encrypted directories and entries; registered as `PackSourceRust` |
-| `gdx_gpu` | RenderingServer | Complete | Yes | wgpu context, surfaces, pipelines, textures, buffers, bind groups, cameras, draw lists |
-| `gdx_shader` | ShaderCompiler | Complete | Yes | GLSL → naga → WGSL, disk cache keyed by SHA-256 |
-| `gdx_io` | ImageLoader | Complete | Yes | BC1/BC2/BC3 (DXT) textures transcoded to RGBA8 in Rust — mobile GPUs lack S3TC. Other formats converted to RGBA8 |
-| `gdx_core` | Core utils | Complete | Internal | Shared POD types used by `gdx_pck` |
-| `gdx_ffi` | (C ABI layer) | Complete | Yes | The only crate exporting `#[no_mangle]` C symbols |
-
-Physics, audio and text use Godot's stock servers (GodotPhysics3D, AudioServer with the
-OpenSL driver, TextServerAdvanced) — they work unmodified in this fork, so no Rust
-replacement is wired. All crates pass `cargo test --workspace` (45 tests).
-
-All 453 `RenderingServer` virtual methods are implemented — none crash. Rendering flows
-through wgpu for 2D canvas items and 3D mesh instances.
+| Component | Godot equivalent | State | Notes |
+|---|---|---|---|
+| `rust/gdx_ffi` | RenderingDevice backend | complete (unit-tested) | wgpu device, SPIR-V ingestion, formats, lists, FFI |
+| `godot/drivers/wgpu_rd` | RenderingDeviceVulkan | complete | all pure virtuals implemented; see `tracking/STUBS.md` for wgpu-driven limitations |
+| Forward+/Mobile renderers | stock | unmodified | compiled as in stock 4.1.4 |
+| Physics, audio, text, input | stock servers | unmodified | |
 
 ## Building from source
 
 ```bash
 git clone https://github.com/whaltermc/Godrust.git && cd Godrust
 
-./scripts/setup-engine.sh      # verify vendored engine + module layout
+./scripts/setup-engine.sh      # verify vendored engine + toolchain targets
 ./scripts/build-templates.sh   # arm64, template_release → godot/bin/*.tpz, *.aar
 ```
 
 Env knobs: `ARCH=arm64|x86_64`, `TARGET=template_release|template_debug`,
-`EXTRA_SCONS_ARGS=...`. Rust-only tests: `cd rust && cargo test --workspace`.
+`EXTRA_SCONS_ARGS=...`. Rust-only tests: `cd rust && cargo test -p gdx_ffi`.
+
+The engine build uses `scons platform=android arch=<arch> target=<target>
+vulkan=no wgpu=yes opengl3=no`. The Rust staticlib
+(`rust/target/<abi>/release/libgdx_ffi.a`) is linked into the template by
+`godot/drivers/wgpu_rd/SCsub`.
 
 ## Build output
 
@@ -101,8 +110,8 @@ Env knobs: `ARCH=arm64|x86_64`, `TARGET=template_release|template_debug`,
 
 ## CI
 
-Every push to `master` builds `arm64-v8a` and `x86_64` templates (`template_release`)
-and publishes them to GitHub Releases:
+Every push to `master` builds `arm64-v8a` and `x86_64` templates
+(`template_release`) and publishes them to GitHub Releases:
 
 - `v*` tags → versioned release
 - master → rolling `latest` pre-release (assets overwritten each build)
@@ -110,43 +119,37 @@ and publishes them to GitHub Releases:
 ## Layout
 
 ```
-README.md              this file
-CONTRIBUTING.md        how to build and send changes
-LICENSE                MIT license + third-party notices
-AGENTS.md              rules for coding agents
-docs/PROMPT.md         master prompt (project rules and phases)
-docs/ARCHITECTURE.md   C++/Rust split, ownership, threading
-docs/ANDROID.md        Android-specific build notes
-docs/FFI.md            C ABI rules
-docs/phases/           one checklist per phase (00-06)
-tracking/              PROFILE.md, STUBS.md, PARITY.md
-rust/                  Cargo workspace (gdx_* crates)
-godot/                 vendored, patched Godot 4.1.4-stable engine (committed)
-godot/modules/gdx_rust/ Godot SCons module: RenderingServerWgpu + FFI glue
-scripts/               setup, build, doctor, CI setup, header gen
-.github/workflows/     Android template build (AAR + TPZ) + release publishing
+README.md                 this file
+CONTRIBUTING.md           how to build and send changes
+LICENSE                   MIT license + third-party notices
+AGENTS.md                 rules for coding agents
+docs/PROMPT.md            master prompt (project rules)
+docs/ARCHITECTURE.md      C++/Rust split, ownership, threading
+docs/ANDROID.md           Android-specific build notes
+docs/FFI.md               C ABI rules
+tracking/                 PROFILE.md, STUBS.md, PARITY.md
+rust/                     Cargo workspace (gdx_core, gdx_ffi)
+godot/                    vendored, patched Godot 4.1.4-stable engine (committed)
+godot/drivers/wgpu_rd/    RenderingDeviceWgpu + hand-maintained FFI header
+scripts/                  setup, build, doctor, CI setup, header check
+.github/workflows/        Android template build (AAR + TPZ) + release publishing
 ```
 
 ## Scripts
 
 | Script | Purpose |
 |---|---|
-| `setup-engine.sh` | Verify vendored engine + migrate module layout (idempotent) |
-| `build-templates.sh` | Rust → Godot (scons) → Gradle templates |
-| `doctor.sh` | Verify toolchain (git, python3, scons, cargo, cbindgen, java 17) |
+| `setup-engine.sh` | Verify vendored engine layout + Rust targets (idempotent) |
+| `build-templates.sh` | Rust → Godot (scons, `wgpu=yes`) → Gradle templates |
+| `doctor.sh` | Verify toolchain |
 | `ci-setup-engine.sh` | Verify vendored engine layout (used by CI) |
-| `export-patches.sh` | Deprecated (patch workflow retired) — errors out |
-| `gen-ffi-header.sh` | Regenerate `gdx_ffi.h` from `rust/gdx_ffi` via cbindgen |
-
-Old names (`bootstrap.sh`, `build-android.sh`, `ci-setup-godot.sh`, `gen-header.sh`,
-`check-env.sh`) are forwarding shims kept for compatibility.
+| `gen-ffi-header.sh` | Verify `gdx_rd_ffi.h` matches the Rust PODs (hand-maintained) |
 
 ## Third-party
 
-Godot 4.1.4-stable (MIT), wgpu/naga 30.0.2, raw-window-handle 0.6.2, flate2,
-image/png, squish, fontdue, rustybuzz, swash, soft-aes, md5/sha2. Crate versions are
-pinned exactly in `rust/Cargo.toml`. Third-party licenses are preserved; nothing is
-relicensed.
+Godot 4.1.4-stable (MIT), wgpu/naga 30.0.2, raw-window-handle 0.6.2. Crate
+versions are pinned exactly in `rust/Cargo.toml`. Third-party licenses are
+preserved; nothing is relicensed.
 
 ## License
 

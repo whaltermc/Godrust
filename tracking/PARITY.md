@@ -1,9 +1,13 @@
-# Parity Test Matrix: Godot 4.1.4 Stock vs Rust wgpu Fork
+# Parity Test Matrix: Stock Godot 4.1.4 (Vulkan) vs Godrust (wgpu RD)
+
+The wgpu backend implements `RenderingDevice`; the stock Forward+ and
+Forward Mobile renderers run unchanged on top of it. Parity therefore means:
+same stock renderer features, different `RenderingDevice` implementation.
 
 ## Test Scenes
 
-| Scene | Description | Stock FPS | Rust FPS | Δ% | Pass |
-|-------|-------------|-----------|----------|-----|------|
+| Scene | Description | Stock (Vulkan) FPS | Godrust (wgpu) FPS | Δ% | Pass |
+|-------|-------------|--------------------|--------------------|----|------|
 | 2d/sprite_1000 | 1000 sprites, no logic | - | - | - | [ ] |
 | 2d/ui_heavy | Complex UI, 500 controls | - | - | - | [ ] |
 | 2d/particles_5000 | 5000 particles, GPU | - | - | - | [ ] |
@@ -15,29 +19,36 @@
 
 ## Functional Parity
 
-| Feature | Stock | Rust fork | Notes |
-|---------|-------|-----------|-------|
-| 2D Sprites | ✅ | ✅ | wgpu canvas path (cmd_type 0-5), device-verified pending |
-| 2D Text/Fonts | ✅ | stock | gdx_text removed; stock TextServerAdvanced used |
-| 2D Particles | ✅ | [ ] | stub |
-| 2D Tilemaps | ✅ | [ ] | stub |
-| 3D Mesh Rendering | ✅ | implemented | cmd_type 100 + aux stride/u32-index contract, depth-tested pipeline, instance mat4 buffer; device-verified pending |
-| 3D PBR Materials | ✅ | [ ] | material params stored; no PBR shading yet |
-| 3D Shadows | ✅ | [ ] | stub |
-| 3D Skeletal Anim | ✅ | [ ] | stub |
-| 3D Navigation | ✅ | stock | gdx_physics removed; stock NavigationServer3D used |
-| 2D Physics | ✅ | stock | stock GodotPhysics2D used |
-| 3D Physics | ✅ | stock | stock GodotPhysics3D used |
-| Audio | ✅ | stock | gdx_audio removed; stock AudioServer (OpenSL) used |
-| Video | ✅ | [ ] | stub |
-| Input | ✅ | stock | untouched |
-| Networking | ✅ | stock | untouched |
-| XR | ✅ | [ ] | disabled |
+| Feature | Stock | Godrust | Notes |
+|---------|-------|---------|-------|
+| Forward+ renderer | ✅ (Vulkan) | [ ] | same renderer code, wgpu RD underneath |
+| Forward Mobile renderer | ✅ (Vulkan) | [ ] | same |
+| 2D canvas / sprites | ✅ | [ ] | canvas batcher emits RD calls; unmodified |
+| 2D Text/Fonts | ✅ | [ ] | TextServerAdvanced unmodified |
+| 2D Particles | ✅ | [ ] | RD compute path |
+| 3D Mesh Rendering | ✅ | [ ] | RD vertex/index buffers + pipelines |
+| 3D PBR Materials | ✅ | [ ] | stock shaders, SPIR-V ingestion |
+| 3D Shadows | ✅ | [ ] | depth bias supported via FfiRenderPipelineDesc |
+| 3D Skeletal Anim | ✅ | [ ] | storage-buffer skinning |
+| Physics/Audio/Text/Input/Network | ✅ | ✅ | stock servers, untouched |
+| Video | ✅ | [ ] | depends on 2D path |
+| XR | ✅ | ❌ | multiview unsupported (see STUBS.md) |
+
+## SPIR-V / shader parity checks
+
+| Check | Status |
+|-------|--------|
+| Combined sampler split (sampler2D → texture + sampler at +500) | [x] unit-tested in `rust/gdx_ffi/tests` |
+| Vertex input mask from SPIR-V | [x] unit-tested |
+| Workgroup size from SPIR-V | [x] unit-tested |
+| Specialization constants | [x] unit-tested |
+| Full scene shader compile on device | [ ] |
+| Texel-buffer (samplerBuffer) effects | [ ] known lossy (STUBS.md) |
 
 ## Screenshot Comparison
 
-| Scene | Stock Screenshot | Rust Screenshot | Diff % |
-|-------|------------------|-----------------|--------|
+| Scene | Stock Screenshot | Godrust Screenshot | Diff % |
+|-------|------------------|--------------------|--------|
 | 2d/ui_heavy | - | - | - |
 | 3d/pbr_spheres | - | - | - |
 
@@ -48,6 +59,6 @@
 | Project load/save | [ ] |
 | Scene instancing | [ ] |
 | Resource import | [ ] |
-| PCK zero-copy mmap I/O | [x] (gdx_pck_open_path, gdx_pck_entry_view_at_offset, FileAccessPackRust) |
-| Shader compilation | [x] (Godot Shader Language translated directly to WGSL, validated with naga) |
-| Export template | [ ] |
+| Rust unit tests (`cargo test -p gdx_ffi`) | [x] |
+| Android template build (`scons platform=android ... wgpu=yes`) | [ ] |
+| Export template run on device | [ ] |
