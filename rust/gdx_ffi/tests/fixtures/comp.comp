@@ -1,0 +1,7 @@
+#version 450
+layout(set=0, binding=0) buffer Data { float values[]; } data;
+layout(push_constant) uniform PC { uint value; } pc;
+layout(local_size_x=64) in;
+void main() {
+    data.values[gl_GlobalInvocationID.x] = float(pc.value) + float(gl_GlobalInvocationID.x);
+}

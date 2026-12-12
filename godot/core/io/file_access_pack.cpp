@@ -96,16 +96,9 @@ void PackedData::add_path(const String &p_pkg_path, const String &p_path, uint64
 	}
 }
 
-// Godrust fork: p_front inserts the source at the FRONT of the source list so
-// PackSourceRust (zero-copy mmap PCK loading in gdx_rust) is tried before the
-// stock PackedSourcePCK.
-void PackedData::add_pack_source(PackSource *p_source, bool p_front) {
+void PackedData::add_pack_source(PackSource *p_source) {
 	if (p_source != nullptr) {
-		if (p_front) {
-			sources.insert(0, p_source);
-		} else {
-			sources.push_back(p_source);
-		}
+		sources.push_back(p_source);
 	}
 }
 

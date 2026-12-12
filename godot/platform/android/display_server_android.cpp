@@ -36,12 +36,17 @@
 #include "tts_android.h"
 
 #include "core/config/project_settings.h"
-#include "modules/gdx_rust/rendering_server_wgpu.h"
 
 #if defined(VULKAN_ENABLED)
 #include "vulkan_context_android.h"
 
 #include "drivers/vulkan/rendering_device_vulkan.h"
+#include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
+#endif
+
+#if defined(WGPU_ENABLED)
+#include "drivers/wgpu_rd/rendering_device_wgpu.h"
+
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #endif
 
@@ -473,27 +478,33 @@ void DisplayServerAndroid::process_events() {
 Vector<String> DisplayServerAndroid::get_rendering_drivers_func() {
 	Vector<String> drivers;
 
-	// wgpu is the only rendering driver for this fork
+#ifdef GLES3_ENABLED
+	drivers.push_back("opengl3");
+#endif
+#ifdef VULKAN_ENABLED
+	drivers.push_back("vulkan");
+#endif
+#ifdef WGPU_ENABLED
+	drivers.push_back("vulkan"); // Aliased to the wgpu backend below.
 	drivers.push_back("wgpu");
+#endif
 
 	return drivers;
 }
 
 DisplayServer *DisplayServerAndroid::create_func(const String &p_rendering_driver, DisplayServer::WindowMode p_mode, DisplayServer::VSyncMode p_vsync_mode, uint32_t p_flags, const Vector2i *p_position, const Vector2i &p_resolution, int p_screen, Error &r_error) {
-	// Only wgpu is supported in this fork
-	if (p_rendering_driver != "wgpu") {
-		r_error = ERR_UNAVAILABLE;
-		OS::get_singleton()->alert(
-				"Only the wgpu rendering driver is supported.",
-				"Unsupported rendering driver");
-		return nullptr;
-	}
-
 	DisplayServer *ds = memnew(DisplayServerAndroid(p_rendering_driver, p_mode, p_vsync_mode, p_flags, p_position, p_resolution, p_screen, r_error));
 	if (r_error != OK) {
-		OS::get_singleton()->alert(
-				"Your device does not support any wgpu backend (Vulkan, GLES or GL).",
-				"Unable to initialize wgpu video driver");
+		if (p_rendering_driver == "vulkan") {
+			OS::get_singleton()->alert(
+					"Your device seems not to support the required Vulkan version.\n\n"
+					"Please try exporting your game using the 'gl_compatibility' renderer.",
+					"Unable to initialize Vulkan video driver");
+		} else {
+			OS::get_singleton()->alert(
+					"Your device seems not to support the required OpenGL ES 3.0 version.",
+					"Unable to initialize OpenGL video driver");
+		}
 	}
 	return ds;
 }
@@ -503,19 +514,31 @@ void DisplayServerAndroid::register_android_driver() {
 }
 
 void DisplayServerAndroid::reset_window() {
-	// wgpu-only fork: hand the new ANativeWindow to the Rust rendering server,
-	// which recreates the wgpu surface (pause/resume, rotation, resize). The
-	// stock Vulkan reset path was removed with the RenderingDevice renderer.
-	ANativeWindow *native_window = OS_Android::get_singleton()->get_native_window();
-	if (native_window) {
-		RenderingServerWgpu *rs_wgpu = RenderingServerWgpu::get_singleton();
-		if (rs_wgpu) {
-			rs_wgpu->set_surface((uint64_t)(uintptr_t)native_window);
+#if defined(VULKAN_ENABLED)
+	if (rendering_driver == "vulkan") {
+		ANativeWindow *native_window = OS_Android::get_singleton()->get_native_window();
+		ERR_FAIL_NULL(native_window);
+
+		ERR_FAIL_NULL(context_vulkan);
+		VSyncMode last_vsync_mode = context_vulkan->get_vsync_mode(MAIN_WINDOW_ID);
+		context_vulkan->window_destroy(MAIN_WINDOW_ID);
+
+		Size2i display_size = OS_Android::get_singleton()->get_display_size();
+		if (context_vulkan->window_create(native_window, last_vsync_mode, display_size.width, display_size.height) != OK) {
+			memdelete(context_vulkan);
+			context_vulkan = nullptr;
+			ERR_FAIL_MSG("Failed to reset Vulkan window.");
 		}
 	}
+#endif
 }
 
 void DisplayServerAndroid::notify_surface_changed(int p_width, int p_height) {
+#if defined(WGPU_ENABLED)
+	if (rendering_driver == "wgpu" && rendering_device_wgpu) {
+		rendering_device_wgpu->set_main_screen_size(p_width, p_height);
+	}
+#endif
 	if (rect_changed_callback.is_null()) {
 		return;
 	}
@@ -531,22 +554,97 @@ void DisplayServerAndroid::notify_surface_changed(int p_width, int p_height) {
 DisplayServerAndroid::DisplayServerAndroid(const String &p_rendering_driver, DisplayServer::WindowMode p_mode, DisplayServer::VSyncMode p_vsync_mode, uint32_t p_flags, const Vector2i *p_position, const Vector2i &p_resolution, int p_screen, Error &r_error) {
 	rendering_driver = p_rendering_driver;
 
+#if defined(WGPU_ENABLED)
+	// Stock games request the "vulkan" driver for Forward+/Mobile; this
+	// backend implements the same RenderingDevice interface on wgpu.
+	if (rendering_driver == "vulkan") {
+		rendering_driver = "wgpu";
+	}
+#endif
+
 	keep_screen_on = GLOBAL_GET("display/window/energy_saving/keep_screen_on");
 
-	// wgpu-only fork: no stock GLES3/Vulkan initialization remains. The wgpu
-	// context is created by the Rust rendering server (RenderingServerWgpu::init)
-	// from the ANativeWindow provided by OS_Android; create_func() only ever
-	// passes the "wgpu" driver here.
-	r_error = OK;
+#if defined(GLES3_ENABLED)
+	if (rendering_driver == "opengl3") {
+		RasterizerGLES3::make_current();
+	}
+#endif
+
+#if defined(VULKAN_ENABLED)
+	context_vulkan = nullptr;
+	rendering_device_vulkan = nullptr;
+
+	if (rendering_driver == "vulkan") {
+		ANativeWindow *native_window = OS_Android::get_singleton()->get_native_window();
+		ERR_FAIL_NULL(native_window);
+
+		context_vulkan = memnew(VulkanContextAndroid);
+		if (context_vulkan->initialize() != OK) {
+			memdelete(context_vulkan);
+			context_vulkan = nullptr;
+			ERR_FAIL_MSG("Failed to initialize Vulkan context");
+		}
+
+		Size2i display_size = OS_Android::get_singleton()->get_display_size();
+		if (context_vulkan->window_create(native_window, p_vsync_mode, display_size.width, display_size.height) != OK) {
+			memdelete(context_vulkan);
+			context_vulkan = nullptr;
+			ERR_FAIL_MSG("Failed to create Vulkan window.");
+		}
+
+		rendering_device_vulkan = memnew(RenderingDeviceVulkan);
+		rendering_device_vulkan->initialize(context_vulkan);
+
+		RendererCompositorRD::make_current();
+	}
+#endif
+
+#if defined(WGPU_ENABLED)
+	rendering_device_wgpu = nullptr;
+
+	if (rendering_driver == "wgpu") {
+		ANativeWindow *native_window = OS_Android::get_singleton()->get_native_window();
+		ERR_FAIL_NULL(native_window);
+
+		Size2i display_size = OS_Android::get_singleton()->get_display_size();
+
+		rendering_device_wgpu = memnew(RenderingDeviceWgpu);
+		if (rendering_device_wgpu->initialize(display_size.width, display_size.height, (void *)native_window) != OK) {
+			memdelete(rendering_device_wgpu);
+			rendering_device_wgpu = nullptr;
+			ERR_FAIL_MSG("Failed to initialize the wgpu rendering device");
+		}
+
+		RendererCompositorRD::make_current();
+	}
+#endif
 
 	Input::get_singleton()->set_event_dispatch_function(_dispatch_input_events);
 	Input::get_singleton()->set_use_input_buffering(true); // Needed because events will come directly from the UI thread
+
+	r_error = OK;
 }
 
 DisplayServerAndroid::~DisplayServerAndroid() {
-	// wgpu cleanup is handled by the Rust rendering server
-	// (RenderingServerWgpu::finish); the stock Vulkan/GLES3 cleanup paths were
-	// removed with those renderers.
+#if defined(VULKAN_ENABLED)
+	if (rendering_driver == "vulkan") {
+		if (rendering_device_vulkan) {
+			rendering_device_vulkan->finalize();
+			memdelete(rendering_device_vulkan);
+		}
+
+		if (context_vulkan) {
+			memdelete(context_vulkan);
+		}
+	}
+#endif
+
+#if defined(WGPU_ENABLED)
+	if (rendering_driver == "wgpu" && rendering_device_wgpu) {
+		memdelete(rendering_device_wgpu);
+		rendering_device_wgpu = nullptr;
+	}
+#endif
 }
 
 void DisplayServerAndroid::process_accelerometer(const Vector3 &p_accelerometer) {

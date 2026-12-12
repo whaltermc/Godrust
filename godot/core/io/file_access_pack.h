@@ -108,7 +108,7 @@ private:
 	void _free_packed_dirs(PackedDir *p_dir);
 
 public:
-	void add_pack_source(PackSource *p_source, bool p_front = false);
+	void add_pack_source(PackSource *p_source);
 	void add_path(const String &p_pkg_path, const String &p_path, uint64_t p_ofs, uint64_t p_size, const uint8_t *p_md5, PackSource *p_src, bool p_replace_files, bool p_encrypted = false); // for PackSource
 
 	void set_disabled(bool p_disabled) { disabled = p_disabled; }

@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - master
+  pull_request:
+    branches:
+      - master
   workflow_dispatch:
 
 permissions:
@@ -110,10 +113,10 @@ jobs:
           ANDROID_NDK_ROOT: ${{ env.ANDROID_NDK_HOME }}
           ANDROID_SDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}
         run: |
-          # vulkan=no/opengl3=no: the stock C++ renderers replaced by the
-          # Rust/wgpu renderer (RenderingDevice+Forward+/Mobile, GLES3) are not
-          # compiled into the template at all.
-          scons platform=android arch="${{ matrix.arch }}" target="${{ matrix.target }}" vulkan=no opengl3=no -j$(nproc)
+          # vulkan=no/opengl3=no: the stock Vulkan and GLES3 backends are not
+          # compiled into the template — the wgpu RenderingDevice
+          # (drivers/wgpu_rd + Rust gdx_ffi) backs Forward+/Mobile instead.
+          scons platform=android arch="${{ matrix.arch }}" target="${{ matrix.target }}" vulkan=no wgpu=yes opengl3=no -j$(nproc)
 
       - name: Generate Godot Templates
         env:

@@ -38,6 +38,10 @@ class VulkanContextAndroid;
 class RenderingDeviceVulkan;
 #endif
 
+#if defined(WGPU_ENABLED)
+class RenderingDeviceWgpu;
+#endif
+
 class DisplayServerAndroid : public DisplayServer {
 	// No need to register with GDCLASS, it's platform-specific and nothing is added.
 
@@ -75,6 +79,10 @@ class DisplayServerAndroid : public DisplayServer {
 #if defined(VULKAN_ENABLED)
 	VulkanContextAndroid *context_vulkan = nullptr;
 	RenderingDeviceVulkan *rendering_device_vulkan = nullptr;
+#endif
+
+#if defined(WGPU_ENABLED)
+	RenderingDeviceWgpu *rendering_device_wgpu = nullptr;
 #endif
 
 	ObjectID window_attached_instance_id;

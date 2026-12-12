@@ -27,7 +27,6 @@ case "$ARCH" in
 esac
 
 [ -f "$ROOT/godot/version.py" ] || { echo "Vendored engine missing at godot/ — run ./scripts/setup-engine.sh"; exit 1; }
-[ -f "$ROOT/godot/modules/gdx_rust/SCsub" ] || { echo "gdx_rust module missing at godot/modules/gdx_rust — run ./scripts/setup-engine.sh"; exit 1; }
 
 # Use Java 17 for Gradle 7.6 compatibility
 export JAVA_HOME="/data/data/com.termux/files/usr/lib/jvm/java-17-openjdk"
@@ -42,10 +41,10 @@ fi
 
 # --- Godot build ---
 echo "== Godot ($ARCH, $TARGET) =="
-# vulkan=no/opengl3=no: the stock C++ renderers replaced by the Rust/wgpu
-# renderer (RenderingDevice+Forward+/Mobile, GLES3) are not compiled into the
-# template at all — wgpu (Rust) is the only renderer.
-( cd "$ROOT/godot" && scons platform=android arch="$ARCH" target="$TARGET" vulkan=no opengl3=no -j"$(nproc)" $EXTRA_SCONS_ARGS )
+# vulkan=no/opengl3=no: the stock Vulkan/GLES3 backends are not compiled into
+# the template — the wgpu RenderingDevice (drivers/wgpu_rd + Rust gdx_ffi)
+# backs the stock Forward+ and Forward Mobile renderers instead.
+( cd "$ROOT/godot" && scons platform=android arch="$ARCH" target="$TARGET" vulkan=no wgpu=yes opengl3=no -j"$(nproc)" $EXTRA_SCONS_ARGS )
 
 # --- Gradle templates ---
 echo "== Gradle templates =="
