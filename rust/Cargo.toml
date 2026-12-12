@@ -1,8 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-  "gdx_core", "gdx_pck", "gdx_io", "gdx_gpu",
-  "gdx_shader", "gdx_ffi",
+  "gdx_core", "gdx_ffi",
 ]
 
 [workspace.package]
@@ -12,8 +11,7 @@ license = "MIT"
 
 [workspace.dependencies]
 wgpu = { version = "=30.0.2", features = ["vulkan"] }
-naga = { version = "=30.0.2", features = ["glsl-in", "wgsl-out"] }
-sha2 = "=0.10.8"
+naga = { version = "=30.0.2", features = ["spv-in", "wgsl-out"] }
 
 [profile.release]
 lto = "fat"
