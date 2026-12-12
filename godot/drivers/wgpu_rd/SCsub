@@ -6,8 +6,8 @@ env.add_source_files(env.drivers_sources, "rendering_device_wgpu.cpp")
 
 # The Rust gdx_ffi static library is built by scripts/build-templates.sh
 # (cargo build --release --target <abi>) into rust/target/<abi>/release/.
-# Appended to the global LIBS so it lands after the drivers library on the
-# linker line.
+# Referenced by LIBPATH + name so the linker resolves it after the drivers
+# library (a raw path in LIBS gets mangled into -l<path> by SCons).
 import os
 
 rust_target = {
@@ -17,9 +17,10 @@ rust_target = {
     "x86_32": "i686-linux-android",
 }.get(env["arch"], "aarch64-linux-android")
 
-gdx_lib = os.path.abspath(
+gdx_lib_dir = os.path.abspath(
     os.path.join(
-        str(env.Dir("#").abspath), "..", "rust", "target", rust_target, "release", "libgdx_ffi.a"
+        str(env.Dir("#").abspath), "..", "rust", "target", rust_target, "release"
     )
 )
-env.Append(LIBS=[gdx_lib])
+env.Append(LIBPATH=[gdx_lib_dir])
+env.Append(LIBS=["gdx_ffi"])
