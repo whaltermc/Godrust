@@ -25,22 +25,39 @@ pub const CMD_HEADER_SIZE: usize = 4;
 #[derive(Debug, Clone)]
 pub enum ListCommand {
     BindRenderPipeline(u64),
-    BindUniformSet { index: u32, set: u64 },
+    BindUniformSet {
+        index: u32,
+        set: u64,
+    },
     BindVertexArray(u64),
     BindIndexArray(u64),
     SetBlendConstants([f32; 4]),
     SetLineWidth(f32),
-    SetPushConstant { data: Vec<u8> },
+    SetPushConstant {
+        data: Vec<u8>,
+    },
     Draw {
         use_indices: bool,
         instances: u32,
         procedural_vertices: u32,
     },
-    EnableScissor { x: i32, y: i32, w: i32, h: i32 },
+    EnableScissor {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    },
     DisableScissor,
     BindComputePipeline(u64),
-    Dispatch { x: u32, y: u32, z: u32 },
-    DispatchIndirect { buffer: u64, offset: u64 },
+    Dispatch {
+        x: u32,
+        y: u32,
+        z: u32,
+    },
+    DispatchIndirect {
+        buffer: u64,
+        offset: u64,
+    },
     AddBarrier,
 }
 
@@ -60,9 +77,7 @@ pub fn parse_stream(data: &[u8]) -> Result<Vec<ListCommand>, String> {
         }
         let p = &data[pos..pos + size];
         let cmd = match op {
-            CMD_BIND_RENDER_PIPELINE => {
-                ListCommand::BindRenderPipeline(read_u64(p, 0)?)
-            }
+            CMD_BIND_RENDER_PIPELINE => ListCommand::BindRenderPipeline(read_u64(p, 0)?),
             CMD_BIND_UNIFORM_SET => ListCommand::BindUniformSet {
                 index: read_u32(p, 0)?,
                 set: read_u64(p, 4)?,
@@ -76,9 +91,7 @@ pub fn parse_stream(data: &[u8]) -> Result<Vec<ListCommand>, String> {
                 read_f32(p, 12)?,
             ]),
             CMD_SET_LINE_WIDTH => ListCommand::SetLineWidth(read_f32(p, 0)?),
-            CMD_SET_PUSH_CONSTANT => ListCommand::SetPushConstant {
-                data: p.to_vec(),
-            },
+            CMD_SET_PUSH_CONSTANT => ListCommand::SetPushConstant { data: p.to_vec() },
             CMD_DRAW => ListCommand::Draw {
                 use_indices: read_u32(p, 0)? != 0,
                 instances: read_u32(p, 4)?,
@@ -114,7 +127,12 @@ fn read_u32(p: &[u8], off: usize) -> Result<u32, String> {
     if off + 4 > p.len() {
         return Err("payload too small".into());
     }
-    Ok(u32::from_le_bytes([p[off], p[off + 1], p[off + 2], p[off + 3]]))
+    Ok(u32::from_le_bytes([
+        p[off],
+        p[off + 1],
+        p[off + 2],
+        p[off + 3],
+    ]))
 }
 
 fn read_i32(p: &[u8], off: usize) -> Result<i32, String> {

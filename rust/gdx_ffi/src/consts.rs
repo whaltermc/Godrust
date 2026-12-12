@@ -472,3 +472,21 @@ impl Default for FfiColorBlendAttachment {
         }
     }
 }
+
+/// FFI POD: draw list pass parameters, passed with the recorded command
+/// stream to `gdx_rd_draw_list_execute`.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct FfiDrawListParams {
+    /// Framebuffer to render into; 0 means the screen swapchain view.
+    pub fb_id: u64,
+    pub color_action: u32,
+    pub color_final: u32,
+    pub depth_initial: u32,
+    pub depth_final: u32,
+    /// Clear colors for up to `MAX_FRAMEBUFFER_COLOR_ATTACHMENTS` (8)
+    /// color attachments, one `[r, g, b, a]` per slot.
+    pub clear_colors: [[f32; 4]; 8],
+    pub clear_depth: f32,
+    pub clear_stencil: u32,
+}

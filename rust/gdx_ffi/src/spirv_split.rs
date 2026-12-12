@@ -29,7 +29,9 @@ const OP_TYPE_SAMPLER: u16 = 26;
 const OP_TYPE_SAMPLED_IMAGE: u16 = 27;
 const OP_TYPE_POINTER: u16 = 32;
 const OP_TYPE_FUNCTION: u16 = 33;
+#[allow(dead_code)]
 const OP_FUNCTION: u16 = 54;
+#[allow(dead_code)]
 const OP_FUNCTION_END: u16 = 56;
 const OP_VARIABLE: u16 = 59;
 const OP_LOAD: u16 = 61;
@@ -71,7 +73,7 @@ struct Inst {
 }
 
 fn split_words(data: &[u8]) -> Result<(u32, Vec<Inst>), String> {
-    if data.len() < 20 || data.len() % 4 != 0 {
+    if data.len() < 20 || !data.len().is_multiple_of(4) {
         return Err("not a SPIR-V module".into());
     }
     let magic = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
@@ -92,7 +94,10 @@ fn split_words(data: &[u8]) -> Result<(u32, Vec<Inst>), String> {
         for w in 0..wc - 1 {
             let o = pos + 4 + w * 4;
             words.push(u32::from_le_bytes([
-                data[o], data[o + 1], data[o + 2], data[o + 3],
+                data[o],
+                data[o + 1],
+                data[o + 2],
+                data[o + 3],
             ]));
         }
         insts.push(Inst { op, words });
@@ -102,6 +107,7 @@ fn split_words(data: &[u8]) -> Result<(u32, Vec<Inst>), String> {
 }
 
 /// Index just after the last `OpDecorate` targeting `target_id`.
+#[allow(dead_code)]
 fn last_decoration_of(insts: &[Inst], target_id: u32) -> usize {
     let mut pos = insts
         .iter()
@@ -167,8 +173,14 @@ fn scan(insts: &[Inst]) -> Scan {
     };
     for inst in insts {
         match inst.op {
-            OP_TYPE_IMAGE | OP_TYPE_SAMPLER | OP_TYPE_SAMPLED_IMAGE | OP_TYPE_POINTER
-            | OP_TYPE_FUNCTION | OP_VARIABLE | OP_LOAD | OP_SAMPLED_IMAGE => {
+            OP_TYPE_IMAGE
+            | OP_TYPE_SAMPLER
+            | OP_TYPE_SAMPLED_IMAGE
+            | OP_TYPE_POINTER
+            | OP_TYPE_FUNCTION
+            | OP_VARIABLE
+            | OP_LOAD
+            | OP_SAMPLED_IMAGE => {
                 if let Some(&result) = inst.words.first() {
                     s.max_id_min = s.max_id_min.max(result + 1);
                 }
@@ -204,17 +216,15 @@ fn scan(insts: &[Inst]) -> Scan {
                     }
                 }
             }
-            OP_LOAD => {
-                if inst.words.len() >= 3 {
-                    if let Some(var) = s
-                        .combined_vars
-                        .iter()
-                        .find(|v| v.var_id == inst.words[2])
-                        .copied()
-                    {
-                        s.combined_loads
-                            .insert(inst.words[1], (var.var_id, var.sampled_image_type));
-                    }
+            OP_LOAD if inst.words.len() >= 3 => {
+                if let Some(var) = s
+                    .combined_vars
+                    .iter()
+                    .find(|v| v.var_id == inst.words[2])
+                    .copied()
+                {
+                    s.combined_loads
+                        .insert(inst.words[1], (var.var_id, var.sampled_image_type));
                 }
             }
             _ => {}
@@ -240,6 +250,7 @@ fn scan(insts: &[Inst]) -> Scan {
 
 /// Apply the combined-sampler split. Modules without combined globals pass
 /// through unchanged (idempotent).
+#[allow(clippy::collapsible_match)]
 pub fn split_combined_samplers(spirv: &[u8]) -> Result<Vec<u8>, String> {
     let (bound, insts) = split_words(spirv)?;
     let s = scan(&insts);
@@ -350,7 +361,12 @@ pub fn split_combined_samplers(spirv: &[u8]) -> Result<Vec<u8>, String> {
             out.append(&mut pending_decorations);
         }
         if inst.op == OP_VARIABLE && inst.words.len() >= 3 {
-            if let Some(var) = s.combined_vars.iter().find(|v| v.var_id == inst.words[1]).copied() {
+            if let Some(var) = s
+                .combined_vars
+                .iter()
+                .find(|v| v.var_id == inst.words[1])
+                .copied()
+            {
                 // emit the image pointer type declaration if synthetic
                 let img_ptr = image_ptrs[&var.var_id];
                 if new_type_decls.contains_key(&img_ptr) && !emitted_types.contains(&img_ptr) {
@@ -367,13 +383,19 @@ pub fn split_combined_samplers(spirv: &[u8]) -> Result<Vec<u8>, String> {
                     out.push(new_type_decls[&sampler_type].clone());
                     emitted_types.insert(sampler_type);
                 }
-                if new_type_decls.contains_key(&sampler_ptr) && !emitted_types.contains(&sampler_ptr) {
+                if new_type_decls.contains_key(&sampler_ptr)
+                    && !emitted_types.contains(&sampler_ptr)
+                {
                     out.push(new_type_decls[&sampler_ptr].clone());
                     emitted_types.insert(sampler_ptr);
                 }
                 out.push(Inst {
                     op: OP_VARIABLE,
-                    words: vec![sampler_ptr, var_to_sampler[&var.var_id], STORAGE_UNIFORM_CONSTANT],
+                    words: vec![
+                        sampler_ptr,
+                        var_to_sampler[&var.var_id],
+                        STORAGE_UNIFORM_CONSTANT,
+                    ],
                 });
                 i += 1;
                 continue;

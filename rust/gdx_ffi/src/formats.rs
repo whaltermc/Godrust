@@ -81,38 +81,122 @@ pub fn data_format_to_wgpu(df: u32) -> Option<wgpu::TextureFormat> {
         149 => Some(wgpu::TextureFormat::Etc2Rgb8A1UnormSrgb), // DATA_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK
         150 => Some(wgpu::TextureFormat::Etc2Rgba8Unorm), // DATA_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK
         151 => Some(wgpu::TextureFormat::Etc2Rgba8UnormSrgb), // DATA_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK
-        152 => Some(wgpu::TextureFormat::EacR11Unorm), // DATA_FORMAT_EAC_R11_UNORM_BLOCK
-        153 => Some(wgpu::TextureFormat::EacR11Snorm), // DATA_FORMAT_EAC_R11_SNORM_BLOCK
-        154 => Some(wgpu::TextureFormat::EacRg11Unorm), // DATA_FORMAT_EAC_R11G11_UNORM_BLOCK
-        155 => Some(wgpu::TextureFormat::EacRg11Snorm), // DATA_FORMAT_EAC_R11G11_SNORM_BLOCK
-        156 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B4x4, channel: wgpu::AstcChannel::Unorm }), // DATA_FORMAT_ASTC_4x4_UNORM_BLOCK
-        157 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B4x4, channel: wgpu::AstcChannel::UnormSrgb }), // DATA_FORMAT_ASTC_4x4_SRGB_BLOCK
-        158 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B5x4, channel: wgpu::AstcChannel::Unorm }), // DATA_FORMAT_ASTC_5x4_UNORM_BLOCK
-        159 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B5x4, channel: wgpu::AstcChannel::UnormSrgb }), // DATA_FORMAT_ASTC_5x4_SRGB_BLOCK
-        160 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B5x5, channel: wgpu::AstcChannel::Unorm }), // DATA_FORMAT_ASTC_5x5_UNORM_BLOCK
-        161 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B5x5, channel: wgpu::AstcChannel::UnormSrgb }), // DATA_FORMAT_ASTC_5x5_SRGB_BLOCK
-        162 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B6x5, channel: wgpu::AstcChannel::Unorm }), // DATA_FORMAT_ASTC_6x5_UNORM_BLOCK
-        163 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B6x5, channel: wgpu::AstcChannel::UnormSrgb }), // DATA_FORMAT_ASTC_6x5_SRGB_BLOCK
-        164 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B6x6, channel: wgpu::AstcChannel::Unorm }), // DATA_FORMAT_ASTC_6x6_UNORM_BLOCK
-        165 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B6x6, channel: wgpu::AstcChannel::UnormSrgb }), // DATA_FORMAT_ASTC_6x6_SRGB_BLOCK
-        166 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B8x5, channel: wgpu::AstcChannel::Unorm }), // DATA_FORMAT_ASTC_8x5_UNORM_BLOCK
-        167 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B8x5, channel: wgpu::AstcChannel::UnormSrgb }), // DATA_FORMAT_ASTC_8x5_SRGB_BLOCK
-        168 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B8x6, channel: wgpu::AstcChannel::Unorm }), // DATA_FORMAT_ASTC_8x6_UNORM_BLOCK
-        169 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B8x6, channel: wgpu::AstcChannel::UnormSrgb }), // DATA_FORMAT_ASTC_8x6_SRGB_BLOCK
-        170 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B8x8, channel: wgpu::AstcChannel::Unorm }), // DATA_FORMAT_ASTC_8x8_UNORM_BLOCK
-        171 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B8x8, channel: wgpu::AstcChannel::UnormSrgb }), // DATA_FORMAT_ASTC_8x8_SRGB_BLOCK
-        172 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B10x5, channel: wgpu::AstcChannel::Unorm }), // DATA_FORMAT_ASTC_10x5_UNORM_BLOCK
-        173 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B10x5, channel: wgpu::AstcChannel::UnormSrgb }), // DATA_FORMAT_ASTC_10x5_SRGB_BLOCK
-        174 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B10x6, channel: wgpu::AstcChannel::Unorm }), // DATA_FORMAT_ASTC_10x6_UNORM_BLOCK
-        175 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B10x6, channel: wgpu::AstcChannel::UnormSrgb }), // DATA_FORMAT_ASTC_10x6_SRGB_BLOCK
-        176 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B10x8, channel: wgpu::AstcChannel::Unorm }), // DATA_FORMAT_ASTC_10x8_UNORM_BLOCK
-        177 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B10x8, channel: wgpu::AstcChannel::UnormSrgb }), // DATA_FORMAT_ASTC_10x8_SRGB_BLOCK
-        178 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B10x10, channel: wgpu::AstcChannel::Unorm }), // DATA_FORMAT_ASTC_10x10_UNORM_BLOCK
-        179 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B10x10, channel: wgpu::AstcChannel::UnormSrgb }), // DATA_FORMAT_ASTC_10x10_SRGB_BLOCK
-        180 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B12x10, channel: wgpu::AstcChannel::Unorm }), // DATA_FORMAT_ASTC_12x10_UNORM_BLOCK
-        181 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B12x10, channel: wgpu::AstcChannel::UnormSrgb }), // DATA_FORMAT_ASTC_12x10_SRGB_BLOCK
-        182 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B12x12, channel: wgpu::AstcChannel::Unorm }), // DATA_FORMAT_ASTC_12x12_UNORM_BLOCK
-        183 => Some(wgpu::TextureFormat::Astc { block: wgpu::AstcBlock::B12x12, channel: wgpu::AstcChannel::UnormSrgb }), // DATA_FORMAT_ASTC_12x12_SRGB_BLOCK
+        152 => Some(wgpu::TextureFormat::EacR11Unorm),        // DATA_FORMAT_EAC_R11_UNORM_BLOCK
+        153 => Some(wgpu::TextureFormat::EacR11Snorm),        // DATA_FORMAT_EAC_R11_SNORM_BLOCK
+        154 => Some(wgpu::TextureFormat::EacRg11Unorm),       // DATA_FORMAT_EAC_R11G11_UNORM_BLOCK
+        155 => Some(wgpu::TextureFormat::EacRg11Snorm),       // DATA_FORMAT_EAC_R11G11_SNORM_BLOCK
+        156 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B4x4,
+            channel: wgpu::AstcChannel::Unorm,
+        }), // DATA_FORMAT_ASTC_4x4_UNORM_BLOCK
+        157 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B4x4,
+            channel: wgpu::AstcChannel::UnormSrgb,
+        }), // DATA_FORMAT_ASTC_4x4_SRGB_BLOCK
+        158 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B5x4,
+            channel: wgpu::AstcChannel::Unorm,
+        }), // DATA_FORMAT_ASTC_5x4_UNORM_BLOCK
+        159 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B5x4,
+            channel: wgpu::AstcChannel::UnormSrgb,
+        }), // DATA_FORMAT_ASTC_5x4_SRGB_BLOCK
+        160 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B5x5,
+            channel: wgpu::AstcChannel::Unorm,
+        }), // DATA_FORMAT_ASTC_5x5_UNORM_BLOCK
+        161 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B5x5,
+            channel: wgpu::AstcChannel::UnormSrgb,
+        }), // DATA_FORMAT_ASTC_5x5_SRGB_BLOCK
+        162 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B6x5,
+            channel: wgpu::AstcChannel::Unorm,
+        }), // DATA_FORMAT_ASTC_6x5_UNORM_BLOCK
+        163 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B6x5,
+            channel: wgpu::AstcChannel::UnormSrgb,
+        }), // DATA_FORMAT_ASTC_6x5_SRGB_BLOCK
+        164 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B6x6,
+            channel: wgpu::AstcChannel::Unorm,
+        }), // DATA_FORMAT_ASTC_6x6_UNORM_BLOCK
+        165 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B6x6,
+            channel: wgpu::AstcChannel::UnormSrgb,
+        }), // DATA_FORMAT_ASTC_6x6_SRGB_BLOCK
+        166 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B8x5,
+            channel: wgpu::AstcChannel::Unorm,
+        }), // DATA_FORMAT_ASTC_8x5_UNORM_BLOCK
+        167 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B8x5,
+            channel: wgpu::AstcChannel::UnormSrgb,
+        }), // DATA_FORMAT_ASTC_8x5_SRGB_BLOCK
+        168 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B8x6,
+            channel: wgpu::AstcChannel::Unorm,
+        }), // DATA_FORMAT_ASTC_8x6_UNORM_BLOCK
+        169 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B8x6,
+            channel: wgpu::AstcChannel::UnormSrgb,
+        }), // DATA_FORMAT_ASTC_8x6_SRGB_BLOCK
+        170 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B8x8,
+            channel: wgpu::AstcChannel::Unorm,
+        }), // DATA_FORMAT_ASTC_8x8_UNORM_BLOCK
+        171 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B8x8,
+            channel: wgpu::AstcChannel::UnormSrgb,
+        }), // DATA_FORMAT_ASTC_8x8_SRGB_BLOCK
+        172 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B10x5,
+            channel: wgpu::AstcChannel::Unorm,
+        }), // DATA_FORMAT_ASTC_10x5_UNORM_BLOCK
+        173 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B10x5,
+            channel: wgpu::AstcChannel::UnormSrgb,
+        }), // DATA_FORMAT_ASTC_10x5_SRGB_BLOCK
+        174 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B10x6,
+            channel: wgpu::AstcChannel::Unorm,
+        }), // DATA_FORMAT_ASTC_10x6_UNORM_BLOCK
+        175 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B10x6,
+            channel: wgpu::AstcChannel::UnormSrgb,
+        }), // DATA_FORMAT_ASTC_10x6_SRGB_BLOCK
+        176 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B10x8,
+            channel: wgpu::AstcChannel::Unorm,
+        }), // DATA_FORMAT_ASTC_10x8_UNORM_BLOCK
+        177 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B10x8,
+            channel: wgpu::AstcChannel::UnormSrgb,
+        }), // DATA_FORMAT_ASTC_10x8_SRGB_BLOCK
+        178 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B10x10,
+            channel: wgpu::AstcChannel::Unorm,
+        }), // DATA_FORMAT_ASTC_10x10_UNORM_BLOCK
+        179 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B10x10,
+            channel: wgpu::AstcChannel::UnormSrgb,
+        }), // DATA_FORMAT_ASTC_10x10_SRGB_BLOCK
+        180 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B12x10,
+            channel: wgpu::AstcChannel::Unorm,
+        }), // DATA_FORMAT_ASTC_12x10_UNORM_BLOCK
+        181 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B12x10,
+            channel: wgpu::AstcChannel::UnormSrgb,
+        }), // DATA_FORMAT_ASTC_12x10_SRGB_BLOCK
+        182 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B12x12,
+            channel: wgpu::AstcChannel::Unorm,
+        }), // DATA_FORMAT_ASTC_12x12_UNORM_BLOCK
+        183 => Some(wgpu::TextureFormat::Astc {
+            block: wgpu::AstcBlock::B12x12,
+            channel: wgpu::AstcChannel::UnormSrgb,
+        }), // DATA_FORMAT_ASTC_12x12_SRGB_BLOCK
         _ => None,
     }
 }
@@ -124,8 +208,64 @@ pub fn is_depth_or_stencil(df: u32) -> bool {
 }
 
 /// Compressed (block) formats need width/height rounded up to block size.
+#[allow(clippy::manual_range_patterns)]
 pub fn is_block_format(df: u32) -> bool {
-    matches!(df, 130 | 131 | 132 | 133 | 134 | 135 | 136 | 137 | 138 | 139 | 140 | 141 | 142 | 143 | 144 | 145 | 146 | 147 | 148 | 149 | 150 | 151 | 152 | 153 | 154 | 155 | 156 | 157 | 158 | 159 | 160 | 161 | 162 | 163 | 164 | 165 | 166 | 167 | 168 | 169 | 170 | 171 | 172 | 173 | 174 | 175 | 176 | 177 | 178 | 179 | 180 | 181 | 182 | 183)
+    matches!(
+        df,
+        130 | 131
+            | 132
+            | 133
+            | 134
+            | 135
+            | 136
+            | 137
+            | 138
+            | 139
+            | 140
+            | 141
+            | 142
+            | 143
+            | 144
+            | 145
+            | 146
+            | 147
+            | 148
+            | 149
+            | 150
+            | 151
+            | 152
+            | 153
+            | 154
+            | 155
+            | 156
+            | 157
+            | 158
+            | 159
+            | 160
+            | 161
+            | 162
+            | 163
+            | 164
+            | 165
+            | 166
+            | 167
+            | 168
+            | 169
+            | 170
+            | 171
+            | 172
+            | 173
+            | 174
+            | 175
+            | 176
+            | 177
+            | 178
+            | 179
+            | 180
+            | 181
+            | 182
+            | 183
+    )
 }
 
 /// Bytes per block (or per pixel for uncompressed formats).
@@ -142,10 +282,228 @@ pub fn format_block_dims(df: u32) -> (u32, u32) {
 
 /// Debug name for a Godot DataFormat index (generated order).
 pub fn data_format_name(df: u32) -> &'static str {
-    const NAMES: [&str; 218] = ["DATA_FORMAT_R4G4_UNORM_PACK8", "DATA_FORMAT_R4G4B4A4_UNORM_PACK16", "DATA_FORMAT_B4G4R4A4_UNORM_PACK16", "DATA_FORMAT_R5G6B5_UNORM_PACK16", "DATA_FORMAT_B5G6R5_UNORM_PACK16", "DATA_FORMAT_R5G5B5A1_UNORM_PACK16", "DATA_FORMAT_B5G5R5A1_UNORM_PACK16", "DATA_FORMAT_A1R5G5B5_UNORM_PACK16", "DATA_FORMAT_R8_UNORM", "DATA_FORMAT_R8_SNORM", "DATA_FORMAT_R8_USCALED", "DATA_FORMAT_R8_SSCALED", "DATA_FORMAT_R8_UINT", "DATA_FORMAT_R8_SINT", "DATA_FORMAT_R8_SRGB", "DATA_FORMAT_R8G8_UNORM", "DATA_FORMAT_R8G8_SNORM", "DATA_FORMAT_R8G8_USCALED", "DATA_FORMAT_R8G8_SSCALED", "DATA_FORMAT_R8G8_UINT", "DATA_FORMAT_R8G8_SINT", "DATA_FORMAT_R8G8_SRGB", "DATA_FORMAT_R8G8B8_UNORM", "DATA_FORMAT_R8G8B8_SNORM", "DATA_FORMAT_R8G8B8_USCALED", "DATA_FORMAT_R8G8B8_SSCALED", "DATA_FORMAT_R8G8B8_UINT", "DATA_FORMAT_R8G8B8_SINT", "DATA_FORMAT_R8G8B8_SRGB", "DATA_FORMAT_B8G8R8_UNORM", "DATA_FORMAT_B8G8R8_SNORM", "DATA_FORMAT_B8G8R8_USCALED", "DATA_FORMAT_B8G8R8_SSCALED", "DATA_FORMAT_B8G8R8_UINT", "DATA_FORMAT_B8G8R8_SINT", "DATA_FORMAT_B8G8R8_SRGB", "DATA_FORMAT_R8G8B8A8_UNORM", "DATA_FORMAT_R8G8B8A8_SNORM", "DATA_FORMAT_R8G8B8A8_USCALED", "DATA_FORMAT_R8G8B8A8_SSCALED", "DATA_FORMAT_R8G8B8A8_UINT", "DATA_FORMAT_R8G8B8A8_SINT", "DATA_FORMAT_R8G8B8A8_SRGB", "DATA_FORMAT_B8G8R8A8_UNORM", "DATA_FORMAT_B8G8R8A8_SNORM", "DATA_FORMAT_B8G8R8A8_USCALED", "DATA_FORMAT_B8G8R8A8_SSCALED", "DATA_FORMAT_B8G8R8A8_UINT", "DATA_FORMAT_B8G8R8A8_SINT", "DATA_FORMAT_B8G8R8A8_SRGB", "DATA_FORMAT_A8B8G8R8_UNORM_PACK32", "DATA_FORMAT_A8B8G8R8_SNORM_PACK32", "DATA_FORMAT_A8B8G8R8_USCALED_PACK32", "DATA_FORMAT_A8B8G8R8_SSCALED_PACK32", "DATA_FORMAT_A8B8G8R8_UINT_PACK32", "DATA_FORMAT_A8B8G8R8_SINT_PACK32", "DATA_FORMAT_A8B8G8R8_SRGB_PACK32", "DATA_FORMAT_A2R10G10B10_UNORM_PACK32", "DATA_FORMAT_A2R10G10B10_SNORM_PACK32", "DATA_FORMAT_A2R10G10B10_USCALED_PACK32", "DATA_FORMAT_A2R10G10B10_SSCALED_PACK32", "DATA_FORMAT_A2R10G10B10_UINT_PACK32", "DATA_FORMAT_A2R10G10B10_SINT_PACK32", "DATA_FORMAT_A2B10G10R10_UNORM_PACK32", "DATA_FORMAT_A2B10G10R10_SNORM_PACK32", "DATA_FORMAT_A2B10G10R10_USCALED_PACK32", "DATA_FORMAT_A2B10G10R10_SSCALED_PACK32", "DATA_FORMAT_A2B10G10R10_UINT_PACK32", "DATA_FORMAT_A2B10G10R10_SINT_PACK32", "DATA_FORMAT_R16_UNORM", "DATA_FORMAT_R16_SNORM", "DATA_FORMAT_R16_USCALED", "DATA_FORMAT_R16_SSCALED", "DATA_FORMAT_R16_UINT", "DATA_FORMAT_R16_SINT", "DATA_FORMAT_R16_SFLOAT", "DATA_FORMAT_R16G16_UNORM", "DATA_FORMAT_R16G16_SNORM", "DATA_FORMAT_R16G16_USCALED", "DATA_FORMAT_R16G16_SSCALED", "DATA_FORMAT_R16G16_UINT", "DATA_FORMAT_R16G16_SINT", "DATA_FORMAT_R16G16_SFLOAT", "DATA_FORMAT_R16G16B16_UNORM", "DATA_FORMAT_R16G16B16_SNORM", "DATA_FORMAT_R16G16B16_USCALED", "DATA_FORMAT_R16G16B16_SSCALED", "DATA_FORMAT_R16G16B16_UINT", "DATA_FORMAT_R16G16B16_SINT", "DATA_FORMAT_R16G16B16_SFLOAT", "DATA_FORMAT_R16G16B16A16_UNORM", "DATA_FORMAT_R16G16B16A16_SNORM", "DATA_FORMAT_R16G16B16A16_USCALED", "DATA_FORMAT_R16G16B16A16_SSCALED", "DATA_FORMAT_R16G16B16A16_UINT", "DATA_FORMAT_R16G16B16A16_SINT", "DATA_FORMAT_R16G16B16A16_SFLOAT", "DATA_FORMAT_R32_UINT", "DATA_FORMAT_R32_SINT", "DATA_FORMAT_R32_SFLOAT", "DATA_FORMAT_R32G32_UINT", "DATA_FORMAT_R32G32_SINT", "DATA_FORMAT_R32G32_SFLOAT", "DATA_FORMAT_R32G32B32_UINT", "DATA_FORMAT_R32G32B32_SINT", "DATA_FORMAT_R32G32B32_SFLOAT", "DATA_FORMAT_R32G32B32A32_UINT", "DATA_FORMAT_R32G32B32A32_SINT", "DATA_FORMAT_R32G32B32A32_SFLOAT", "DATA_FORMAT_R64_UINT", "DATA_FORMAT_R64_SINT", "DATA_FORMAT_R64_SFLOAT", "DATA_FORMAT_R64G64_UINT", "DATA_FORMAT_R64G64_SINT", "DATA_FORMAT_R64G64_SFLOAT", "DATA_FORMAT_R64G64B64_UINT", "DATA_FORMAT_R64G64B64_SINT", "DATA_FORMAT_R64G64B64_SFLOAT", "DATA_FORMAT_R64G64B64A64_UINT", "DATA_FORMAT_R64G64B64A64_SINT", "DATA_FORMAT_R64G64B64A64_SFLOAT", "DATA_FORMAT_B10G11R11_UFLOAT_PACK32", "DATA_FORMAT_E5B9G9R9_UFLOAT_PACK32", "DATA_FORMAT_D16_UNORM", "DATA_FORMAT_X8_D24_UNORM_PACK32", "DATA_FORMAT_D32_SFLOAT", "DATA_FORMAT_S8_UINT", "DATA_FORMAT_D16_UNORM_S8_UINT", "DATA_FORMAT_D24_UNORM_S8_UINT", "DATA_FORMAT_D32_SFLOAT_S8_UINT", "DATA_FORMAT_BC1_RGB_UNORM_BLOCK", "DATA_FORMAT_BC1_RGB_SRGB_BLOCK", "DATA_FORMAT_BC1_RGBA_UNORM_BLOCK", "DATA_FORMAT_BC1_RGBA_SRGB_BLOCK", "DATA_FORMAT_BC2_UNORM_BLOCK", "DATA_FORMAT_BC2_SRGB_BLOCK", "DATA_FORMAT_BC3_UNORM_BLOCK", "DATA_FORMAT_BC3_SRGB_BLOCK", "DATA_FORMAT_BC4_UNORM_BLOCK", "DATA_FORMAT_BC4_SNORM_BLOCK", "DATA_FORMAT_BC5_UNORM_BLOCK", "DATA_FORMAT_BC5_SNORM_BLOCK", "DATA_FORMAT_BC6H_UFLOAT_BLOCK", "DATA_FORMAT_BC6H_SFLOAT_BLOCK", "DATA_FORMAT_BC7_UNORM_BLOCK", "DATA_FORMAT_BC7_SRGB_BLOCK", "DATA_FORMAT_ETC2_R8G8B8_UNORM_BLOCK", "DATA_FORMAT_ETC2_R8G8B8_SRGB_BLOCK", "DATA_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK", "DATA_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK", "DATA_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK", "DATA_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK", "DATA_FORMAT_EAC_R11_UNORM_BLOCK", "DATA_FORMAT_EAC_R11_SNORM_BLOCK", "DATA_FORMAT_EAC_R11G11_UNORM_BLOCK", "DATA_FORMAT_EAC_R11G11_SNORM_BLOCK", "DATA_FORMAT_ASTC_4x4_UNORM_BLOCK", "DATA_FORMAT_ASTC_4x4_SRGB_BLOCK", "DATA_FORMAT_ASTC_5x4_UNORM_BLOCK", "DATA_FORMAT_ASTC_5x4_SRGB_BLOCK", "DATA_FORMAT_ASTC_5x5_UNORM_BLOCK", "DATA_FORMAT_ASTC_5x5_SRGB_BLOCK", "DATA_FORMAT_ASTC_6x5_UNORM_BLOCK", "DATA_FORMAT_ASTC_6x5_SRGB_BLOCK", "DATA_FORMAT_ASTC_6x6_UNORM_BLOCK", "DATA_FORMAT_ASTC_6x6_SRGB_BLOCK", "DATA_FORMAT_ASTC_8x5_UNORM_BLOCK", "DATA_FORMAT_ASTC_8x5_SRGB_BLOCK", "DATA_FORMAT_ASTC_8x6_UNORM_BLOCK", "DATA_FORMAT_ASTC_8x6_SRGB_BLOCK", "DATA_FORMAT_ASTC_8x8_UNORM_BLOCK", "DATA_FORMAT_ASTC_8x8_SRGB_BLOCK", "DATA_FORMAT_ASTC_10x5_UNORM_BLOCK", "DATA_FORMAT_ASTC_10x5_SRGB_BLOCK", "DATA_FORMAT_ASTC_10x6_UNORM_BLOCK", "DATA_FORMAT_ASTC_10x6_SRGB_BLOCK", "DATA_FORMAT_ASTC_10x8_UNORM_BLOCK", "DATA_FORMAT_ASTC_10x8_SRGB_BLOCK", "DATA_FORMAT_ASTC_10x10_UNORM_BLOCK", "DATA_FORMAT_ASTC_10x10_SRGB_BLOCK", "DATA_FORMAT_ASTC_12x10_UNORM_BLOCK", "DATA_FORMAT_ASTC_12x10_SRGB_BLOCK", "DATA_FORMAT_ASTC_12x12_UNORM_BLOCK", "DATA_FORMAT_ASTC_12x12_SRGB_BLOCK", "DATA_FORMAT_G8B8G8R8_422_UNORM", "DATA_FORMAT_B8G8R8G8_422_UNORM", "DATA_FORMAT_G8_B8_R8_3PLANE_420_UNORM", "DATA_FORMAT_G8_B8R8_2PLANE_420_UNORM", "DATA_FORMAT_G8_B8_R8_3PLANE_422_UNORM", "DATA_FORMAT_G8_B8R8_2PLANE_422_UNORM", "DATA_FORMAT_G8_B8_R8_3PLANE_444_UNORM", "DATA_FORMAT_R10X6_UNORM_PACK16", "DATA_FORMAT_R10X6G10X6_UNORM_2PACK16", "DATA_FORMAT_R10X6G10X6B10x6A10X6_UNORM_4PACK16", "DATA_FORMAT_G10X6B10x6G10X6R10X6_422_UNORM_4PACK16", "DATA_FORMAT_B10x6G10X6R10X6G10X6_422_UNORM_4PACK16", "DATA_FORMAT_G10X6_B10x6_R10X6_3PLANE_420_UNORM_3PACK16", "DATA_FORMAT_G10X6_B10x6R10X6_2PLANE_420_UNORM_3PACK16", "DATA_FORMAT_G10X6_B10x6_R10X6_3PLANE_422_UNORM_3PACK16", "DATA_FORMAT_G10X6_B10x6R10X6_2PLANE_422_UNORM_3PACK16", "DATA_FORMAT_G10X6_B10x6_R10X6_3PLANE_444_UNORM_3PACK16", "DATA_FORMAT_R12X4_UNORM_PACK16", "DATA_FORMAT_R12X4G12X4_UNORM_2PACK16", "DATA_FORMAT_R12X4G12X4B12X4A12X4_UNORM_4PACK16", "DATA_FORMAT_G12X4B12X4G12X4R12X4_422_UNORM_4PACK16", "DATA_FORMAT_B12X4G12X4R12X4G12X4_422_UNORM_4PACK16", "DATA_FORMAT_G12X4_B12X4_R12X4_3PLANE_420_UNORM_3PACK16", "DATA_FORMAT_G12X4_B12X4R12X4_2PLANE_420_UNORM_3PACK16", "DATA_FORMAT_G12X4_B12X4_R12X4_3PLANE_422_UNORM_3PACK16", "DATA_FORMAT_G12X4_B12X4R12X4_2PLANE_422_UNORM_3PACK16", "DATA_FORMAT_G12X4_B12X4_R12X4_3PLANE_444_UNORM_3PACK16", "DATA_FORMAT_G16B16G16R16_422_UNORM", "DATA_FORMAT_B16G16R16G16_422_UNORM", "DATA_FORMAT_G16_B16_R16_3PLANE_420_UNORM", "DATA_FORMAT_G16_B16R16_2PLANE_420_UNORM", "DATA_FORMAT_G16_B16_R16_3PLANE_422_UNORM", "DATA_FORMAT_G16_B16R16_2PLANE_422_UNORM", "DATA_FORMAT_G16_B16_R16_3PLANE_444_UNORM"];
+    const NAMES: [&str; 218] = [
+        "DATA_FORMAT_R4G4_UNORM_PACK8",
+        "DATA_FORMAT_R4G4B4A4_UNORM_PACK16",
+        "DATA_FORMAT_B4G4R4A4_UNORM_PACK16",
+        "DATA_FORMAT_R5G6B5_UNORM_PACK16",
+        "DATA_FORMAT_B5G6R5_UNORM_PACK16",
+        "DATA_FORMAT_R5G5B5A1_UNORM_PACK16",
+        "DATA_FORMAT_B5G5R5A1_UNORM_PACK16",
+        "DATA_FORMAT_A1R5G5B5_UNORM_PACK16",
+        "DATA_FORMAT_R8_UNORM",
+        "DATA_FORMAT_R8_SNORM",
+        "DATA_FORMAT_R8_USCALED",
+        "DATA_FORMAT_R8_SSCALED",
+        "DATA_FORMAT_R8_UINT",
+        "DATA_FORMAT_R8_SINT",
+        "DATA_FORMAT_R8_SRGB",
+        "DATA_FORMAT_R8G8_UNORM",
+        "DATA_FORMAT_R8G8_SNORM",
+        "DATA_FORMAT_R8G8_USCALED",
+        "DATA_FORMAT_R8G8_SSCALED",
+        "DATA_FORMAT_R8G8_UINT",
+        "DATA_FORMAT_R8G8_SINT",
+        "DATA_FORMAT_R8G8_SRGB",
+        "DATA_FORMAT_R8G8B8_UNORM",
+        "DATA_FORMAT_R8G8B8_SNORM",
+        "DATA_FORMAT_R8G8B8_USCALED",
+        "DATA_FORMAT_R8G8B8_SSCALED",
+        "DATA_FORMAT_R8G8B8_UINT",
+        "DATA_FORMAT_R8G8B8_SINT",
+        "DATA_FORMAT_R8G8B8_SRGB",
+        "DATA_FORMAT_B8G8R8_UNORM",
+        "DATA_FORMAT_B8G8R8_SNORM",
+        "DATA_FORMAT_B8G8R8_USCALED",
+        "DATA_FORMAT_B8G8R8_SSCALED",
+        "DATA_FORMAT_B8G8R8_UINT",
+        "DATA_FORMAT_B8G8R8_SINT",
+        "DATA_FORMAT_B8G8R8_SRGB",
+        "DATA_FORMAT_R8G8B8A8_UNORM",
+        "DATA_FORMAT_R8G8B8A8_SNORM",
+        "DATA_FORMAT_R8G8B8A8_USCALED",
+        "DATA_FORMAT_R8G8B8A8_SSCALED",
+        "DATA_FORMAT_R8G8B8A8_UINT",
+        "DATA_FORMAT_R8G8B8A8_SINT",
+        "DATA_FORMAT_R8G8B8A8_SRGB",
+        "DATA_FORMAT_B8G8R8A8_UNORM",
+        "DATA_FORMAT_B8G8R8A8_SNORM",
+        "DATA_FORMAT_B8G8R8A8_USCALED",
+        "DATA_FORMAT_B8G8R8A8_SSCALED",
+        "DATA_FORMAT_B8G8R8A8_UINT",
+        "DATA_FORMAT_B8G8R8A8_SINT",
+        "DATA_FORMAT_B8G8R8A8_SRGB",
+        "DATA_FORMAT_A8B8G8R8_UNORM_PACK32",
+        "DATA_FORMAT_A8B8G8R8_SNORM_PACK32",
+        "DATA_FORMAT_A8B8G8R8_USCALED_PACK32",
+        "DATA_FORMAT_A8B8G8R8_SSCALED_PACK32",
+        "DATA_FORMAT_A8B8G8R8_UINT_PACK32",
+        "DATA_FORMAT_A8B8G8R8_SINT_PACK32",
+        "DATA_FORMAT_A8B8G8R8_SRGB_PACK32",
+        "DATA_FORMAT_A2R10G10B10_UNORM_PACK32",
+        "DATA_FORMAT_A2R10G10B10_SNORM_PACK32",
+        "DATA_FORMAT_A2R10G10B10_USCALED_PACK32",
+        "DATA_FORMAT_A2R10G10B10_SSCALED_PACK32",
+        "DATA_FORMAT_A2R10G10B10_UINT_PACK32",
+        "DATA_FORMAT_A2R10G10B10_SINT_PACK32",
+        "DATA_FORMAT_A2B10G10R10_UNORM_PACK32",
+        "DATA_FORMAT_A2B10G10R10_SNORM_PACK32",
+        "DATA_FORMAT_A2B10G10R10_USCALED_PACK32",
+        "DATA_FORMAT_A2B10G10R10_SSCALED_PACK32",
+        "DATA_FORMAT_A2B10G10R10_UINT_PACK32",
+        "DATA_FORMAT_A2B10G10R10_SINT_PACK32",
+        "DATA_FORMAT_R16_UNORM",
+        "DATA_FORMAT_R16_SNORM",
+        "DATA_FORMAT_R16_USCALED",
+        "DATA_FORMAT_R16_SSCALED",
+        "DATA_FORMAT_R16_UINT",
+        "DATA_FORMAT_R16_SINT",
+        "DATA_FORMAT_R16_SFLOAT",
+        "DATA_FORMAT_R16G16_UNORM",
+        "DATA_FORMAT_R16G16_SNORM",
+        "DATA_FORMAT_R16G16_USCALED",
+        "DATA_FORMAT_R16G16_SSCALED",
+        "DATA_FORMAT_R16G16_UINT",
+        "DATA_FORMAT_R16G16_SINT",
+        "DATA_FORMAT_R16G16_SFLOAT",
+        "DATA_FORMAT_R16G16B16_UNORM",
+        "DATA_FORMAT_R16G16B16_SNORM",
+        "DATA_FORMAT_R16G16B16_USCALED",
+        "DATA_FORMAT_R16G16B16_SSCALED",
+        "DATA_FORMAT_R16G16B16_UINT",
+        "DATA_FORMAT_R16G16B16_SINT",
+        "DATA_FORMAT_R16G16B16_SFLOAT",
+        "DATA_FORMAT_R16G16B16A16_UNORM",
+        "DATA_FORMAT_R16G16B16A16_SNORM",
+        "DATA_FORMAT_R16G16B16A16_USCALED",
+        "DATA_FORMAT_R16G16B16A16_SSCALED",
+        "DATA_FORMAT_R16G16B16A16_UINT",
+        "DATA_FORMAT_R16G16B16A16_SINT",
+        "DATA_FORMAT_R16G16B16A16_SFLOAT",
+        "DATA_FORMAT_R32_UINT",
+        "DATA_FORMAT_R32_SINT",
+        "DATA_FORMAT_R32_SFLOAT",
+        "DATA_FORMAT_R32G32_UINT",
+        "DATA_FORMAT_R32G32_SINT",
+        "DATA_FORMAT_R32G32_SFLOAT",
+        "DATA_FORMAT_R32G32B32_UINT",
+        "DATA_FORMAT_R32G32B32_SINT",
+        "DATA_FORMAT_R32G32B32_SFLOAT",
+        "DATA_FORMAT_R32G32B32A32_UINT",
+        "DATA_FORMAT_R32G32B32A32_SINT",
+        "DATA_FORMAT_R32G32B32A32_SFLOAT",
+        "DATA_FORMAT_R64_UINT",
+        "DATA_FORMAT_R64_SINT",
+        "DATA_FORMAT_R64_SFLOAT",
+        "DATA_FORMAT_R64G64_UINT",
+        "DATA_FORMAT_R64G64_SINT",
+        "DATA_FORMAT_R64G64_SFLOAT",
+        "DATA_FORMAT_R64G64B64_UINT",
+        "DATA_FORMAT_R64G64B64_SINT",
+        "DATA_FORMAT_R64G64B64_SFLOAT",
+        "DATA_FORMAT_R64G64B64A64_UINT",
+        "DATA_FORMAT_R64G64B64A64_SINT",
+        "DATA_FORMAT_R64G64B64A64_SFLOAT",
+        "DATA_FORMAT_B10G11R11_UFLOAT_PACK32",
+        "DATA_FORMAT_E5B9G9R9_UFLOAT_PACK32",
+        "DATA_FORMAT_D16_UNORM",
+        "DATA_FORMAT_X8_D24_UNORM_PACK32",
+        "DATA_FORMAT_D32_SFLOAT",
+        "DATA_FORMAT_S8_UINT",
+        "DATA_FORMAT_D16_UNORM_S8_UINT",
+        "DATA_FORMAT_D24_UNORM_S8_UINT",
+        "DATA_FORMAT_D32_SFLOAT_S8_UINT",
+        "DATA_FORMAT_BC1_RGB_UNORM_BLOCK",
+        "DATA_FORMAT_BC1_RGB_SRGB_BLOCK",
+        "DATA_FORMAT_BC1_RGBA_UNORM_BLOCK",
+        "DATA_FORMAT_BC1_RGBA_SRGB_BLOCK",
+        "DATA_FORMAT_BC2_UNORM_BLOCK",
+        "DATA_FORMAT_BC2_SRGB_BLOCK",
+        "DATA_FORMAT_BC3_UNORM_BLOCK",
+        "DATA_FORMAT_BC3_SRGB_BLOCK",
+        "DATA_FORMAT_BC4_UNORM_BLOCK",
+        "DATA_FORMAT_BC4_SNORM_BLOCK",
+        "DATA_FORMAT_BC5_UNORM_BLOCK",
+        "DATA_FORMAT_BC5_SNORM_BLOCK",
+        "DATA_FORMAT_BC6H_UFLOAT_BLOCK",
+        "DATA_FORMAT_BC6H_SFLOAT_BLOCK",
+        "DATA_FORMAT_BC7_UNORM_BLOCK",
+        "DATA_FORMAT_BC7_SRGB_BLOCK",
+        "DATA_FORMAT_ETC2_R8G8B8_UNORM_BLOCK",
+        "DATA_FORMAT_ETC2_R8G8B8_SRGB_BLOCK",
+        "DATA_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK",
+        "DATA_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK",
+        "DATA_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK",
+        "DATA_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK",
+        "DATA_FORMAT_EAC_R11_UNORM_BLOCK",
+        "DATA_FORMAT_EAC_R11_SNORM_BLOCK",
+        "DATA_FORMAT_EAC_R11G11_UNORM_BLOCK",
+        "DATA_FORMAT_EAC_R11G11_SNORM_BLOCK",
+        "DATA_FORMAT_ASTC_4x4_UNORM_BLOCK",
+        "DATA_FORMAT_ASTC_4x4_SRGB_BLOCK",
+        "DATA_FORMAT_ASTC_5x4_UNORM_BLOCK",
+        "DATA_FORMAT_ASTC_5x4_SRGB_BLOCK",
+        "DATA_FORMAT_ASTC_5x5_UNORM_BLOCK",
+        "DATA_FORMAT_ASTC_5x5_SRGB_BLOCK",
+        "DATA_FORMAT_ASTC_6x5_UNORM_BLOCK",
+        "DATA_FORMAT_ASTC_6x5_SRGB_BLOCK",
+        "DATA_FORMAT_ASTC_6x6_UNORM_BLOCK",
+        "DATA_FORMAT_ASTC_6x6_SRGB_BLOCK",
+        "DATA_FORMAT_ASTC_8x5_UNORM_BLOCK",
+        "DATA_FORMAT_ASTC_8x5_SRGB_BLOCK",
+        "DATA_FORMAT_ASTC_8x6_UNORM_BLOCK",
+        "DATA_FORMAT_ASTC_8x6_SRGB_BLOCK",
+        "DATA_FORMAT_ASTC_8x8_UNORM_BLOCK",
+        "DATA_FORMAT_ASTC_8x8_SRGB_BLOCK",
+        "DATA_FORMAT_ASTC_10x5_UNORM_BLOCK",
+        "DATA_FORMAT_ASTC_10x5_SRGB_BLOCK",
+        "DATA_FORMAT_ASTC_10x6_UNORM_BLOCK",
+        "DATA_FORMAT_ASTC_10x6_SRGB_BLOCK",
+        "DATA_FORMAT_ASTC_10x8_UNORM_BLOCK",
+        "DATA_FORMAT_ASTC_10x8_SRGB_BLOCK",
+        "DATA_FORMAT_ASTC_10x10_UNORM_BLOCK",
+        "DATA_FORMAT_ASTC_10x10_SRGB_BLOCK",
+        "DATA_FORMAT_ASTC_12x10_UNORM_BLOCK",
+        "DATA_FORMAT_ASTC_12x10_SRGB_BLOCK",
+        "DATA_FORMAT_ASTC_12x12_UNORM_BLOCK",
+        "DATA_FORMAT_ASTC_12x12_SRGB_BLOCK",
+        "DATA_FORMAT_G8B8G8R8_422_UNORM",
+        "DATA_FORMAT_B8G8R8G8_422_UNORM",
+        "DATA_FORMAT_G8_B8_R8_3PLANE_420_UNORM",
+        "DATA_FORMAT_G8_B8R8_2PLANE_420_UNORM",
+        "DATA_FORMAT_G8_B8_R8_3PLANE_422_UNORM",
+        "DATA_FORMAT_G8_B8R8_2PLANE_422_UNORM",
+        "DATA_FORMAT_G8_B8_R8_3PLANE_444_UNORM",
+        "DATA_FORMAT_R10X6_UNORM_PACK16",
+        "DATA_FORMAT_R10X6G10X6_UNORM_2PACK16",
+        "DATA_FORMAT_R10X6G10X6B10x6A10X6_UNORM_4PACK16",
+        "DATA_FORMAT_G10X6B10x6G10X6R10X6_422_UNORM_4PACK16",
+        "DATA_FORMAT_B10x6G10X6R10X6G10X6_422_UNORM_4PACK16",
+        "DATA_FORMAT_G10X6_B10x6_R10X6_3PLANE_420_UNORM_3PACK16",
+        "DATA_FORMAT_G10X6_B10x6R10X6_2PLANE_420_UNORM_3PACK16",
+        "DATA_FORMAT_G10X6_B10x6_R10X6_3PLANE_422_UNORM_3PACK16",
+        "DATA_FORMAT_G10X6_B10x6R10X6_2PLANE_422_UNORM_3PACK16",
+        "DATA_FORMAT_G10X6_B10x6_R10X6_3PLANE_444_UNORM_3PACK16",
+        "DATA_FORMAT_R12X4_UNORM_PACK16",
+        "DATA_FORMAT_R12X4G12X4_UNORM_2PACK16",
+        "DATA_FORMAT_R12X4G12X4B12X4A12X4_UNORM_4PACK16",
+        "DATA_FORMAT_G12X4B12X4G12X4R12X4_422_UNORM_4PACK16",
+        "DATA_FORMAT_B12X4G12X4R12X4G12X4_422_UNORM_4PACK16",
+        "DATA_FORMAT_G12X4_B12X4_R12X4_3PLANE_420_UNORM_3PACK16",
+        "DATA_FORMAT_G12X4_B12X4R12X4_2PLANE_420_UNORM_3PACK16",
+        "DATA_FORMAT_G12X4_B12X4_R12X4_3PLANE_422_UNORM_3PACK16",
+        "DATA_FORMAT_G12X4_B12X4R12X4_2PLANE_422_UNORM_3PACK16",
+        "DATA_FORMAT_G12X4_B12X4_R12X4_3PLANE_444_UNORM_3PACK16",
+        "DATA_FORMAT_G16B16G16R16_422_UNORM",
+        "DATA_FORMAT_B16G16R16G16_422_UNORM",
+        "DATA_FORMAT_G16_B16_R16_3PLANE_420_UNORM",
+        "DATA_FORMAT_G16_B16R16_2PLANE_420_UNORM",
+        "DATA_FORMAT_G16_B16_R16_3PLANE_422_UNORM",
+        "DATA_FORMAT_G16_B16R16_2PLANE_422_UNORM",
+        "DATA_FORMAT_G16_B16_R16_3PLANE_444_UNORM",
+    ];
     NAMES.get(df as usize).copied().unwrap_or("UNKNOWN")
 }
-
 
 /// Re-emitted with concrete arms (kept separate for readability).
 pub fn data_format_to_vertex_format(df: u32) -> Option<wgpu::VertexFormat> {

@@ -100,7 +100,9 @@ pub fn translate_spirv(spirv: &[u8]) -> Result<(String, ShaderReflection), Strin
 /// module. Godot passes stages separately; each stage keeps its own
 /// entry-point, so we emit one WGSL module per stage and keep a Vec of them
 /// keyed by stage. The `stage_spirvs` are (stage_bit, spirv) pairs.
-pub fn translate_stages(stage_spirvs: &[(u32, Vec<u8>)]) -> Result<(Vec<(u32, String)>, ShaderReflection), String> {
+pub fn translate_stages(
+    stage_spirvs: &[(u32, Vec<u8>)],
+) -> Result<(Vec<(u32, String)>, ShaderReflection), String> {
     if stage_spirvs.is_empty() {
         return Err("no shader stages".into());
     }
@@ -121,7 +123,9 @@ pub fn translate_stages(stage_spirvs: &[(u32, Vec<u8>)]) -> Result<(Vec<(u32, St
 
 /// Merge all stage modules into a single naga module (union of globals and
 /// functions with renamed entry points), then validate and emit WGSL.
-fn merge_and_emit(modules: Vec<(u32, naga::Module)>) -> Result<(Vec<(u32, String)>, ShaderReflection), String> {
+fn merge_and_emit(
+    modules: Vec<(u32, naga::Module)>,
+) -> Result<(Vec<(u32, String)>, ShaderReflection), String> {
     // Per-stage WGSL is the robust path: naga entry-point merging across
     // modules risks name collisions and cross-stage coupling. We validate and
     // emit each stage independently and concatenate nothing; the caller keeps
@@ -140,7 +144,9 @@ fn merge_and_emit(modules: Vec<(u32, naga::Module)>) -> Result<(Vec<(u32, String
             let entry = seen_groups.entry(group).or_default();
             for (binding, kind) in bindings {
                 match entry.get(&binding) {
-                    Some(existing) if std::mem::discriminant(existing) != std::mem::discriminant(&kind) => {
+                    Some(existing)
+                        if std::mem::discriminant(existing) != std::mem::discriminant(&kind) =>
+                    {
                         return Err(format!(
                             "binding conflict: group {} binding {} used with different kinds across stages",
                             group, binding
@@ -294,8 +300,9 @@ fn finalize(module: naga::Module) -> Result<(String, ShaderReflection), String> 
         }
     }
 
-    let wgsl = naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
-        .map_err(|e| format!("WGSL emit failed: {:?}", e))?;
+    let wgsl =
+        naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
+            .map_err(|e| format!("WGSL emit failed: {:?}", e))?;
     Ok((wgsl, reflection))
 }
 
@@ -327,7 +334,11 @@ mod tests {
     #[test]
     fn vertex_push_constant_and_inputs() {
         let (wgsl, refl) = translate_spirv(VERT).unwrap();
-        assert!(wgsl.contains("var<immediate>"), "push constant must map to var<immediate>\n{}", wgsl);
+        assert!(
+            wgsl.contains("var<immediate>"),
+            "push constant must map to var<immediate>\n{}",
+            wgsl
+        );
         assert!(!wgsl.contains("Position.y = -"), "no Y flip for Vulkan NDC");
         assert_eq!(refl.vertex_input_mask, 0b11, "locations 0 and 1");
         assert!(refl.groups.is_empty(), "vertex has no bind groups");
@@ -339,13 +350,25 @@ mod tests {
         let g1 = refl.groups.get(&1).expect("group 1");
         assert!(matches!(
             g1.get(&0),
-            Some(BindingKind::Texture { sample_type: SampleType::Float, .. })
+            Some(BindingKind::Texture {
+                sample_type: SampleType::Float,
+                ..
+            })
         ));
-        assert!(matches!(g1.get(&1), Some(BindingKind::Sampler { comparison: false })));
+        assert!(matches!(
+            g1.get(&1),
+            Some(BindingKind::Sampler { comparison: false })
+        ));
         let g0 = refl.groups.get(&0).expect("group 0");
-        assert!(matches!(g0.get(&0), Some(BindingKind::UniformBuffer { .. })));
+        assert!(matches!(
+            g0.get(&0),
+            Some(BindingKind::UniformBuffer { .. })
+        ));
         let g2 = refl.groups.get(&2).expect("group 2");
-        assert!(matches!(g2.get(&0), Some(BindingKind::StorageBuffer { read_only: false })));
+        assert!(matches!(
+            g2.get(&0),
+            Some(BindingKind::StorageBuffer { read_only: false })
+        ));
         assert!(wgsl.contains("@fragment"));
     }
 
@@ -357,13 +380,10 @@ mod tests {
 
     #[test]
     fn stage_union() {
-        let (stages, refl) = translate_stages(&[
-            (1 << 0, VERT.to_vec()),
-            (1 << 1, FRAG.to_vec()),
-        ])
-        .unwrap();
+        let (stages, refl) =
+            translate_stages(&[(1 << 0, VERT.to_vec()), (1 << 1, FRAG.to_vec())]).unwrap();
         assert_eq!(stages.len(), 2);
         assert_eq!(refl.vertex_input_mask, 0b11);
-        assert!(refl.groups.get(&1).is_some());
+        assert!(refl.groups.contains_key(&1));
     }
 }
