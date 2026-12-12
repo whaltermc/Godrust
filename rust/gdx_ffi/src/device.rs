@@ -75,7 +75,10 @@ pub struct BufferEntry {
 }
 
 pub struct ShaderEntry {
-    pub module: wgpu::ShaderModule,
+    /// One `wgpu::ShaderModule` per stage; naga renames every entry point to
+    /// the same name, so stage WGSL must never be concatenated into one
+    /// module.
+    pub modules: Vec<(u32, wgpu::ShaderModule)>,
     pub reflection: ShaderReflection,
 }
 
@@ -500,6 +503,25 @@ impl GpuDevice {
         } else {
             wgpu::TextureAspect::All
         };
+        // `write_texture` strides the source by `bytes_per_row`; Godot hands
+        // in tightly packed rows, so repack into the aligned pitch.
+        let padded;
+        let src: &[u8] = if bytes_per_row as usize != tight_row_bytes as usize {
+            let tight = tight_row_bytes as usize;
+            let aligned = bytes_per_row as usize;
+            let mut buf = Vec::with_capacity(aligned * rows as usize * depth_layers as usize);
+            for image in 0..depth_layers as usize {
+                for row in 0..rows as usize {
+                    let start = (image * rows as usize + row) * tight;
+                    buf.extend_from_slice(&data[start..start + tight]);
+                    buf.resize(buf.len() + (aligned - tight), 0);
+                }
+            }
+            padded = buf;
+            &padded
+        } else {
+            data
+        };
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,
@@ -511,7 +533,7 @@ impl GpuDevice {
                 },
                 aspect,
             },
-            data,
+            src,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(bytes_per_row),
@@ -1112,20 +1134,26 @@ impl GpuDevice {
             .map(|(stage, data)| (*stage, data.to_vec()))
             .collect();
         let (stages_v, reflection) = crate::shader::translate_stages(&owned).map_err(map_err)?;
-        let mut source = String::new();
-        for (_, wgsl) in &stages_v {
-            source.push_str(wgsl);
-            source.push('\n');
-        }
-        let label = format!("shader {}", id);
-        let module = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(&label),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            });
-        self.shaders
-            .insert(id, Arc::new(ShaderEntry { module, reflection }));
+        let modules = stages_v
+            .into_iter()
+            .map(|(stage, wgsl)| {
+                let label = format!("shader {} stage {}", id, stage);
+                let module = self
+                    .device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some(&label),
+                        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+                    });
+                (stage, module)
+            })
+            .collect();
+        self.shaders.insert(
+            id,
+            Arc::new(ShaderEntry {
+                modules,
+                reflection,
+            }),
+        );
         Ok(())
     }
 
@@ -1341,13 +1369,19 @@ impl GpuDevice {
         let layout_opts: Vec<Option<wgpu::VertexBufferLayout>> =
             layout_bufs.into_iter().map(Some).collect();
         let label = format!("rp {}", id);
+        let vert_module = shader
+            .module_for(SHADER_STAGE_VERTEX)
+            .ok_or_else(|| map_err("shader has no vertex stage"))?;
+        let frag_module = shader
+            .module_for(SHADER_STAGE_FRAGMENT)
+            .ok_or_else(|| map_err("shader has no fragment stage"))?;
         let pipeline = self
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(&label),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
-                    module: &shader.module,
+                    module: vert_module,
                     entry_point: Some("main"),
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &constants,
@@ -1363,7 +1397,7 @@ impl GpuDevice {
                     alpha_to_coverage_enabled: desc.enable_alpha_to_coverage != 0,
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &shader.module,
+                    module: frag_module,
                     entry_point: Some("main"),
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &constants,
@@ -1415,12 +1449,15 @@ impl GpuDevice {
             .collect();
         let constants: Vec<(&str, f64)> = constants.iter().map(|(n, v)| (n.as_str(), *v)).collect();
         let label = format!("cp {}", id);
+        let comp_module = shader
+            .module_for(SHADER_STAGE_COMPUTE)
+            .ok_or_else(|| map_err("shader has no compute stage"))?;
         let pipeline = self
             .device
             .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(&label),
                 layout: Some(&layout),
-                module: &shader.module,
+                module: comp_module,
                 entry_point: Some("main"),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: &constants,
@@ -1852,9 +1889,16 @@ impl GpuDevice {
 }
 
 impl ShaderEntry {
+    fn module_for(&self, stage: u32) -> Option<&wgpu::ShaderModule> {
+        self.modules
+            .iter()
+            .find(|(s, _)| *s == stage)
+            .map(|(_, m)| m)
+    }
+
     fn clone_ref(&self) -> ShaderEntry {
         ShaderEntry {
-            module: self.module.clone(),
+            modules: self.modules.clone(),
             reflection: self.reflection.clone(),
         }
     }

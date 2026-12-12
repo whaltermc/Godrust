@@ -11,6 +11,7 @@ pub const PUSH_CONSTANT_GROUP: u32 = 7;
 pub const MAX_BIND_GROUPS: u32 = 8;
 
 /// Platform codes for [`crate::gdx_rd_init`].
+pub const PLATFORM_HEADLESS: u32 = 0;
 pub const PLATFORM_ANDROID: u32 = 1;
 
 pub const fn max(a: usize, b: usize) -> usize {

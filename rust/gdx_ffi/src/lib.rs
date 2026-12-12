@@ -89,8 +89,8 @@ fn block_on<F: Future>(fut: F) -> F::Output {
 
 #[no_mangle]
 pub extern "C" fn gdx_rd_init(platform: u32, window: *mut c_void, width: u32, height: u32) -> u32 {
-    if platform != PLATFORM_ANDROID {
-        log("wgpu: only the Android platform is supported");
+    if platform != PLATFORM_ANDROID && platform != PLATFORM_HEADLESS {
+        log("wgpu: only the Android and headless platforms are supported");
         return 1;
     }
     let mut guard = match DEVICE.lock() {
@@ -109,29 +109,33 @@ pub extern "C" fn gdx_rd_init(platform: u32, window: *mut c_void, width: u32, he
         display: None,
     });
 
-    let window_ptr = match std::ptr::NonNull::new(window) {
-        Some(p) => p,
-        None => {
-            log("wgpu: null native window");
-            return 1;
+    let surface = if platform == PLATFORM_ANDROID {
+        let window_ptr = match std::ptr::NonNull::new(window) {
+            Some(p) => p,
+            None => {
+                log("wgpu: null native window");
+                return 1;
+            }
+        };
+        let ndk_handle = raw_window_handle::AndroidNdkWindowHandle::new(window_ptr);
+        let surface_target = wgpu::SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: None,
+            raw_window_handle: raw_window_handle::RawWindowHandle::AndroidNdk(ndk_handle),
+        };
+        match unsafe { instance.create_surface_unsafe(surface_target) } {
+            Ok(s) => Some(s),
+            Err(e) => {
+                log(&format!("wgpu: surface creation failed: {}", e));
+                return 1;
+            }
         }
-    };
-    let ndk_handle = raw_window_handle::AndroidNdkWindowHandle::new(window_ptr);
-    let surface_target = wgpu::SurfaceTargetUnsafe::RawHandle {
-        raw_display_handle: None,
-        raw_window_handle: raw_window_handle::RawWindowHandle::AndroidNdk(ndk_handle),
-    };
-    let surface = match unsafe { instance.create_surface_unsafe(surface_target) } {
-        Ok(s) => s,
-        Err(e) => {
-            log(&format!("wgpu: surface creation failed: {}", e));
-            return 1;
-        }
+    } else {
+        None
     };
 
     let adapter = match block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: Some(&surface),
+        compatible_surface: surface.as_ref(),
         force_fallback_adapter: false,
         apply_limit_buckets: false,
     })) {
@@ -147,13 +151,26 @@ pub extern "C" fn gdx_rd_init(platform: u32, window: *mut c_void, width: u32, he
         max_immediate_size: adapter_limits.max_immediate_size,
         max_binding_array_elements_per_shader_stage: adapter_limits
             .max_binding_array_elements_per_shader_stage,
+        // Godot sets 0..=3 plus the push-constant emulation group 7.
+        max_bind_groups: 8,
         ..Default::default()
     };
 
-    let mut features = wgpu::Features::empty();
-    if adapter.features().contains(wgpu::Features::IMMEDIATES) {
-        features |= wgpu::Features::IMMEDIATES;
-    } else {
+    // Full Forward+/Mobile feature surface: request every feature the
+    // adapter exposes (read/write storage, indirect draws, timestamps,
+    // adapter-specific texture formats, ...). Push constants are mandatory.
+    // Experimental ray tracing / mesh shader bits are dropped: Godot 4.1.4
+    // has no path for them and requesting them requires opt-in experimental
+    // device creation.
+    let experimental = wgpu::Features::EXPERIMENTAL_RAY_QUERY
+        | wgpu::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES
+        | wgpu::Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN
+        | wgpu::Features::EXPERIMENTAL_MESH_SHADER
+        | wgpu::Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW
+        | wgpu::Features::EXPERIMENTAL_MESH_SHADER_POINTS
+        | wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX;
+    let features = adapter.features() - experimental;
+    if !features.contains(wgpu::Features::IMMEDIATES) {
         log("wgpu: adapter does not support immediate data (push constants)");
         return 1;
     }
@@ -173,8 +190,14 @@ pub extern "C" fn gdx_rd_init(platform: u32, window: *mut c_void, width: u32, he
         }
     };
 
-    let screen = device::ScreenState::create(&device, surface, &adapter, width, height);
-    let screen_data_format = device::GpuDevice::pick_screen_data_format(screen.config.format);
+    let (screen, screen_data_format) = match surface {
+        Some(surface) => {
+            let screen = device::ScreenState::create(&device, surface, &adapter, width, height);
+            let fmt = device::GpuDevice::pick_screen_data_format(screen.config.format);
+            (Some(screen), fmt)
+        }
+        None => (None, 43), // DATA_FORMAT_B8G8R8A8_UNORM default for headless
+    };
     let device_limits = device.limits();
 
     let info = adapter.get_info();
@@ -198,7 +221,7 @@ pub extern "C" fn gdx_rd_init(platform: u32, window: *mut c_void, width: u32, he
         compute_pipelines: Default::default(),
         bind_cache: Default::default(),
         pending_staging: Vec::new(),
-        screen: Some(screen),
+        screen,
         encoder: None,
         screen_data_format,
         memory_textures: 0,
