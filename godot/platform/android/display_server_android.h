@@ -36,9 +36,10 @@
 #if defined(VULKAN_ENABLED)
 class VulkanContextAndroid;
 class RenderingDeviceVulkan;
+#endif
+
 #if defined(WGPU_ENABLED)
 class RenderingDeviceWgpu;
-#endif
 #endif
 
 class DisplayServerAndroid : public DisplayServer {
